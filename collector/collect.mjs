@@ -12,12 +12,14 @@
  *   APP_URL          adresse de l'app, ouverte quand on touche une alerte
  *   TGVMAX_API       URL du jeu de données (défaut : API SNCF)
  *   TGVMAX_FIXTURE   dossier de test contenant meta.json et export.jsonl (remplace l'API)
- *   KEEP_PAST_DAYS   jours de voyage passés conservés dans l'historique détaillé (défaut 14)
+ *   KEEP_PAST_DAYS   jours de voyage passés gardés en détail dans l'historique de l'app (défaut 35 ; le détail
+ *                    complet de chaque date passée est de toute façon écrit pour toujours dans state/archive)
  *   NTFY_DRYRUN=1    affiche les alertes au lieu de les envoyer
  */
 import { readFile, writeFile, mkdir, readdir, appendFile } from 'node:fs/promises';
 import path from 'node:path';
 import * as E from '../app/shared.js';
+import * as A from './archive.mjs';
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) => {
   if (a.startsWith('--')) acc.push([a.slice(2), all[i + 1] && !all[i + 1].startsWith('--') ? all[i + 1] : 'true']);
@@ -25,10 +27,11 @@ const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) =>
 }, []));
 const STATE = path.resolve(args.state || 'state');
 const PUB = path.join(STATE, 'public');
+const ARCH = path.join(STATE, 'archive');
 const CONFIG = args.config ? path.resolve(args.config) : null;
 const API = process.env.TGVMAX_API || E.API_BASE;
 const FIXTURE = process.env.TGVMAX_FIXTURE || '';
-const KEEP_PAST = +(process.env.KEEP_PAST_DAYS || 14);
+const KEEP_PAST = +(process.env.KEEP_PAST_DAYS || 35);
 const NTFY_TOPIC = (process.env.NTFY_TOPIC || '').trim();
 const TOPICS = { rob: NTFY_TOPIC, flo: (process.env.NTFY_TOPIC_FLO || '').trim() };
 const topicFor = rule => (rule.pour && rule.pour in TOPICS ? TOPICS[rule.pour] : NTFY_TOPIC);
@@ -37,6 +40,7 @@ const APP_URL = process.env.APP_URL || '';
 const SNCF_CONNECT = 'https://www.sncf-connect.com/';
 const RAPPEL_VEILLE = '17:00';
 const RAPPEL_MINUIT = '23:55';
+const RAPPEL_EXPORT_JOURS = 10;
 const MIN_ROWS = +(process.env.MIN_ROWS || 5000);
 
 const log = (...a) => console.log('[robot]', ...a);
@@ -136,9 +140,14 @@ function mergeTrains(str, trains) {
   return [...set].join('/');
 }
 
-/** Ajoute le relevé « idx » à un fichier de trajet. Retourne les changements d'état observés. */
-function updateOd(file, deps, idx, snapDay, prevIdx, countTransitions, stats, wantChanges, dayByIdx) {
-  const changes = [];
+/** Ajoute le relevé « idx » à un fichier de trajet. Retourne les changements d'état observés.
+ *  ctx : { night (bilan de la nuit), gIx (compteurs récents du réseau, figés avant le relevé), lam (oubli),
+ *          score (noter les prévisions), prevDay, canDrop(date) (date archivée : son détail peut quitter l'historique) } */
+function updateOd(file, deps, idx, snapDay, prevIdx, countTransitions, stats, wantChanges, dayByIdx, ctx) {
+  const changes = [], night = ctx.night;
+  file.r ||= {};
+  const odIx = A.frozenIndex(file.r);
+  if (prevIdx >= 0) E.decayCounters(file.r, ctx.lam);
   const entries = new Map();
   for (const [date, arr] of Object.entries(file.x)) for (const e of arr) entries.set(`${date}|${e[0]}|${e[1]}|${e[2]}|${e[3]}`, { date, e });
   const seen = new Set();
@@ -148,11 +157,13 @@ function updateOd(file, deps, idx, snapDay, prevIdx, countTransitions, stats, wa
     const J = E.diffDays(x.date, snapDay);
     const wd = E.isoWeekday(x.date), sl = E.slotOf(x.depMin);
     const c = x.ok ? '1' : '0';
+    if (x.date >= snapDay) { night.n++; if (x.ok) night.o++; }
     const ent = entries.get(key);
     if (!ent) {
       const e = [x.oi, x.di, x.dep, x.arr, x.trains.join('/'), idx, c];
       (file.x[x.date] ||= []).push(e);
       entries.set(key, { date: x.date, e });
+      if (prevIdx >= 0 && x.date >= snapDay) { const t = E.diffDays(x.date, ctx.prevDay) > 30 ? night.j30 : night.nv; t[0]++; if (x.ok) t[1]++; }
       if (J >= 29 && prevIdx >= 0) { const f = (file.fs ||= {})[`${wd}|${sl}`] ||= [0, 0]; f[x.ok ? 0 : 1]++; }
       if (wantChanges && x.ok && prevIdx >= 0) changes.push({ type: 'open', x, J, nouveau: true });
       continue;
@@ -165,12 +176,16 @@ function updateOd(file, deps, idx, snapDay, prevIdx, countTransitions, stats, wa
     e[6] = s + c;
     e[4] = mergeTrains(e[4], x.trains);
     if (prevC === '1' || prevC === '0') {
+      const b = E.bucketOf(J);
+      if (ctx.score) { const [p, p0] = A.predictOpen(odIx, ctx.gIx, wd, sl, b, prevC); A.scorePrediction(night, p, p0, x.ok ? 1 : 0); }
+      const t = A.tallyTransition(night, prevC, c, J);
       if (countTransitions) {
-        const t = prevC === '1' ? (x.ok ? 0 : 1) : (x.ok ? 2 : 3);
-        const k = `${wd}|${sl}|${E.bucketOf(J)}`;
+        const k = `${wd}|${sl}|${b}`;
         bump4(file.c, k, t);
         bump4(stats.c, k, t);
-        if (x.axe) { const a = stats.axe[x.axe] ||= Array.from({ length: 6 }, () => [0, 0, 0, 0]); a[E.bucketOf(J)][t]++; }
+        bump4(file.r, k, t);
+        bump4(stats.r, k, t);
+        if (x.axe) { const a = stats.axe[x.axe] ||= Array.from({ length: 6 }, () => [0, 0, 0, 0]); a[b][t]++; }
       }
       if (wantChanges && prevC === '0' && x.ok) changes.push({ type: 'open', x, J });
       if (wantChanges && prevC === '1' && !x.ok) changes.push({ type: 'close', x, J });
@@ -180,23 +195,15 @@ function updateOd(file, deps, idx, snapDay, prevIdx, countTransitions, stats, wa
     if (seen.has(key) || date < snapDay) continue;
     const expected = idx - e[5];
     let s = e[6];
+    const prevC = s.length && e[5] + s.length - 1 === prevIdx ? s[s.length - 1] : null;
+    if (prevC === '1' || prevC === '0') night.ds++;
     if (s.length < expected) s += '.'.repeat(expected - s.length);
     e[6] = s + '.';
   }
   for (const date of Object.keys(file.x)) {
-    if (E.diffDays(snapDay, date) > KEEP_PAST) {
-      // avant d'effacer le détail, on garde pour toujours un résumé compact de la date
-      const rec = E.summarizeDate(file.x[date], date, dayByIdx);
-      (file.y ||= {})[date] = rec;
-      const { known, deps: ds } = E.decodeSummary(rec);
-      const t = (stats.y ||= {})[date] ||= [0, 0, 0, 0, 0, 0, 0, 0];
-      for (const d of ds) {
-        t[0]++;
-        if (d.f & E.YF.ever) t[1]++;
-        if (known & E.YF.opening) { t[3]++; if (d.f & E.YF.opening) t[2]++; }
-        if (known & E.YF.j7) { t[5]++; if (d.f & E.YF.j7) t[4]++; }
-        if (known & E.YF.j1) { t[7]++; if (d.f & E.YF.j1) t[6]++; }
-      }
+    if (E.diffDays(snapDay, date) > KEEP_PAST && ctx.canDrop(date)) {
+      // le détail est dans l'archive : l'historique de l'app garde un résumé compact de la date
+      (file.y ||= {})[date] = E.summarizeDate(file.x[date], date, dayByIdx);
       delete file.x[date];
     } else file.x[date].sort((a, b) => E.toMin(a[2]) - E.toMin(b[2]));
   }
@@ -285,6 +292,30 @@ async function scheduleMidnightWindow(rules, deps, meta) {
     if (ok) sent++;
   }
   return sent;
+}
+
+/* ---------- rappel de sauvegarde ----------
+   Tous les 10 jours, un rappel (à Rob) pour exporter l'archive depuis l'app : un fichier CSV par tranche de 10 dates de
+   voyage, sans doublon. Livré à 12 h 30 (ntfy, livraison différée) plutôt qu'au relevé du matin. */
+async function remindExport(meta, index) {
+  const today = E.parisDay();
+  if (!index || (meta.rappelExport && E.diffDays(today, meta.rappelExport) < RAPPEL_EXPORT_JOURS)) return false;
+  const dates = Object.keys(index.voyages).sort();
+  if (!dates.length) return false;
+  const fresh = meta.rappelExport ? dates.filter(d => d > E.addDays(meta.rappelExport, -2)) : dates;
+  const at = E.parisToUTC(today, '12:30').getTime();
+  const ok = await ntfy({
+    title: 'FloRoBot : pense à exporter l’historique',
+    message: `${dates.length} dates de voyage sont archivées, du ${E.frShort(dates[0])} au ${E.frShort(dates[dates.length - 1])}`
+      + `${meta.rappelExport ? `, dont ${fresh.length} depuis le dernier rappel` : ''}.\n\nDans FloRoBot, onglet Guide → « Sauvegarde » : `
+      + 'un fichier CSV par tranche de 10 dates, jamais deux fois la même. Il s’ouvre dans Excel.',
+    tags: ['floppy_disk'],
+    priority: 3,
+    click: APP_URL ? `${APP_URL}#guide` : undefined,
+    ...(at - Date.now() > 5 * 60e3 ? { delay: String(Math.floor(at / 1000)) } : {}),
+  });
+  if (ok) meta.rappelExport = today;
+  return ok;
 }
 
 async function ntfy(msg, topic = NTFY_TOPIC) {
@@ -401,6 +432,7 @@ async function main() {
   const rules = (config.alertes || []).filter(r => r && r.de?.length && r.vers?.length);
 
   const stats = await readJson(path.join(PUB, 'stats.json'), { v: 1, c: {}, axe: {}, j: {}, daily: [] });
+  stats.r ||= {};
   const files = await loadOdFiles();
   const byOd = new Map();
   for (const x of deps) {
@@ -414,13 +446,38 @@ async function main() {
   }
 
   const dayByIdx = new Map(meta.snaps.map(s => [s.i, s.day]));
+
+  // archive : chaque date de voyage passée est écrite une fois pour toutes, avant que son détail puisse être allégé
+  let index = null;
+  try {
+    index = await A.loadIndex(ARCH);
+    if (lastSnap) {
+      const byDate = A.pendingDates(files.values(), lastSnap.day, index);
+      if (byDate.size) {
+        const n = await A.writeDates(ARCH, byDate, meta.snaps, index);
+        for (const [date, list] of byDate) (stats.y ||= {})[date] = A.networkSummary(list, date, dayByIdx);
+        log(`archive : ${n} date(s) de voyage ajoutée(s) (${[...byDate.keys()].sort().join(', ')})`);
+      }
+    }
+  } catch (e) {
+    log(`archive en échec (${e.message}) : le détail reste dans l'historique, nouvel essai au prochain relevé`);
+    index = null;
+  }
+  const canDrop = date => !!index?.voyages?.[date];
+
   dayByIdx.set(idx, snapDay);
+  // la nuit écoulée : bilan des changements et note des prévisions faites la veille (compteurs figés avant le relevé)
+  const night = A.newNight(snapDay, gap);
+  const gIx = A.frozenIndex(stats.r);
+  const lam = E.DECAY ** Math.max(1, gap || 1);
+  if (lastSnap) E.decayCounters(stats.r, lam);
+  const ctx = { night, gIx, lam, score: countTransitions && gap === 1, prevDay: lastSnap?.day, canDrop };
   const changes = [];
   const openNowByRule = rules.map(() => ({ open: 0, total: 0 }));
   for (const [k, file] of files) {
     const list = byOd.get(k) || [];
     const wantChanges = rules.length > 0 && list.some(x => rules.some(r => E.ruleMatches(r, x)));
-    const ch = updateOd(file, list, idx, snapDay, prevIdx, countTransitions, stats, wantChanges, dayByIdx);
+    const ch = updateOd(file, list, idx, snapDay, prevIdx, countTransitions, stats, wantChanges, dayByIdx, ctx);
     if (wantChanges) {
       for (const c of ch) rules.forEach((r, i) => { const s = E.ruleMatches(r, c.x); if (s && c.x.date >= snapDay) changes.push({ ...c, rule: i, sens: s }); });
       for (const x of list) rules.forEach((r, i) => { if (x.date >= snapDay && E.ruleMatches(r, x)) { openNowByRule[i].total++; if (x.ok) openNowByRule[i].open++; } });
@@ -436,6 +493,8 @@ async function main() {
   for (const key of Object.keys(stats.j).sort().slice(0, -60)) delete stats.j[key];
   stats.daily = (stats.daily || []).filter(d => d.day !== snapDay);
   stats.daily.push({ day: snapDay, deps: deps.length, open: openCount });
+  if (lastSnap) (stats.nuits ||= {})[snapDay] = A.roundNight(night);
+  for (const key of Object.keys(stats.nuits || {}).sort().slice(0, -400)) delete stats.nuits[key];
   await writeJson(path.join(PUB, 'stats.json'), stats);
 
   // gares
@@ -447,10 +506,10 @@ async function main() {
   await writeJson(path.join(PUB, 'stations.json'), [...st.values()].sort((a, b) => b.c - a.c).map(s => ({ n: s.n, i: [...s.i], c: s.c })));
 
   // index des trajets ayant un historique (évite à l'app de chercher des fichiers absents)
-  const index = {};
-  for (const f of files.values()) if (Object.keys(f.x).length || Object.keys(f.c).length || Object.keys(f.y || {}).length) (index[f.o] ||= []).push(f.d);
-  for (const k in index) index[k].sort();
-  await writeJson(path.join(PUB, 'od-index.json'), index);
+  const odIndex = {};
+  for (const f of files.values()) if (Object.keys(f.x).length || Object.keys(f.c).length || Object.keys(f.y || {}).length) (odIndex[f.o] ||= []).push(f.d);
+  for (const k in odIndex) odIndex[k].sort();
+  await writeJson(path.join(PUB, 'od-index.json'), odIndex);
 
   // méta
   meta.first ||= snapDay;
@@ -459,9 +518,12 @@ async function main() {
   meta.snaps.push({ i: idx, v: remote.version, day: snapDay, at: remote.at || null, rows: rows.length, deps: deps.length, open: openCount, counted: countTransitions });
   if (rules.length) log(`rappel de 17 h : ${await scheduleEveningWindow(rules, deps, meta)} notification(s) programmée(s)`);
   if (rules.length) log(`rappel de minuit : ${await scheduleMidnightWindow(rules, deps, meta)} notification(s) programmée(s)`);
+  try { if (await remindExport(meta, index)) log('rappel de sauvegarde programmé'); } catch (e) { log(`rappel de sauvegarde : ${e.message}`); }
   meta.updated = new Date().toISOString();
   await writeJson(path.join(PUB, 'meta.json'), meta);
+  try { await A.writeReleves(ARCH, meta.snaps); } catch (e) { log(`liste des relevés non écrite : ${e.message}`); }
   log(`${meta.odCount} trajets suivis dans l'historique, ${changes.length} changements sur les alertes`);
+  if (lastSnap) log(`nuit : ${night.t[1]} fermetures, ${night.t[2]} réouvertures, ${night.nv[0]} départs ajoutés, ${night.ds} disparus${night.f.n ? `, prévisions notées sur ${night.f.n} départs` : ''}`);
 
   // alertes
   if (idx === 0) {

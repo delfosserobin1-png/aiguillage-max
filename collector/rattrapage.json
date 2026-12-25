@@ -1,0 +1,8 @@
+{
+  "note": "Anciennes versions de la branche data, encore lisibles sur GitHub : elles contiennent le détail des dates de voyage depuis le 24/11/2026, que l'ancienne version du robot allégeait au bout de 14 jours. Le robot les relit une seule fois pour compléter l'archive.",
+  "commits": [
+    "98db98c13d555ade96472f6e7e20585ab8a8fb6d",
+    "d9283ee2699c498723f012ce50459739cf350e41",
+    "bf61f567b7eae920a996a4ace1a54bfdb4d7a566"
+  ]
+}
