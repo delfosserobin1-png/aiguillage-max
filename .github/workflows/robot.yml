@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     outputs:
-      changed: ${{ steps.collect.outputs.changed }}
+      changed: ${{ steps.collect.outputs.changed == 'true' || steps.rattrapage.outputs.changed == 'true' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -46,6 +46,24 @@ jobs:
           fi
           du -sh state
 
+      # Une seule fois : complète l'archive avec le détail que l'ancienne version du robot avait allégé, relu dans
+      # d'anciennes versions de la branche data (collector/rattrapage.json). Rejoué tant qu'aucune n'a pu être lue.
+      - name: Rattraper l'archive
+        id: rattrapage
+        continue-on-error: true
+        run: |
+          if [ -f state/archive/rattrapage.json ] || [ ! -f collector/rattrapage.json ] || [ ! -f state/public/meta.json ]; then exit 0; fi
+          ok=0
+          for sha in $(node -e "console.log(require('./collector/rattrapage.json').commits.join(' '))"); do
+            if git fetch -q --depth=1 origin "$sha"; then
+              mkdir -p "sources/$sha" && git archive "$sha" | tar -x -C "sources/$sha" && ok=$((ok+1))
+            else echo "version $sha introuvable"; fi
+          done
+          if [ "$ok" = 0 ]; then echo "aucune ancienne version lisible : nouvel essai au prochain passage"; exit 0; fi
+          node collector/archive.mjs --state state --sources sources/*
+          echo "{\"le\":\"$(date -u +%FT%TZ)\",\"sources\":$ok}" > state/archive/rattrapage.json
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
       - name: Relever les quotas
         id: collect
         continue-on-error: true
@@ -60,8 +78,13 @@ jobs:
           node collector/collect.mjs --state state --config config.json --attendre "$ATTENDRE"
 
       - name: Sauvegarder l'historique
-        if: steps.collect.outputs.changed == 'true'
+        if: steps.collect.outputs.changed == 'true' || steps.rattrapage.outputs.changed == 'true'
         run: |
+          # garde-fou : ne jamais publier une archive plus petite que celle de la branche data
+          avant=$( (git show FETCH_HEAD:archive/index.json 2>/dev/null || echo '{}') | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{console.log(Object.keys(JSON.parse(s).voyages).length)}catch{console.log(0)}})")
+          apres=$(node -e "try{console.log(Object.keys(require('./state/archive/index.json').voyages).length)}catch{console.log(0)}")
+          echo "archive : $avant dates avant, $apres après"
+          if [ "$apres" -lt "$avant" ]; then echo "::error::L'archive rétrécirait ($avant -> $apres dates) : sauvegarde annulée"; exit 1; fi
           cd state
           git init -q -b data
           git add -A
@@ -71,7 +94,7 @@ jobs:
           du -sh public
 
       - name: Assembler le site
-        if: steps.collect.outputs.changed == 'true' || github.event_name != 'schedule'
+        if: steps.collect.outputs.changed == 'true' || steps.rattrapage.outputs.changed == 'true' || github.event_name != 'schedule'
         env:
           PAUSE_JSON: ${{ vars.PAUSE }}
         run: |
@@ -102,6 +125,8 @@ jobs:
           printf '%s' "$PAUSE_JSON" > _site/pause.json
           node -e "const v=JSON.parse(require('fs').readFileSync('_site/pause.json','utf8'));if(!v||typeof v!=='object')throw 0" 2>/dev/null || echo '{}' > _site/pause.json
           if [ -d state/public ]; then cp -r state/public/. _site/data/; fi
+          # archive complète (un CSV compressé par date de voyage) : lue par l'app pour l'export et les analyses
+          if [ -d state/archive ]; then mkdir -p _site/data/archive && cp -r state/archive/. _site/data/archive/; fi
           # réseau complet (TER, cars, toutes les gares) d'après le GTFS national SNCF ; en cas d'échec, l'appli s'en passe
           if curl -sSfL --retry 2 -o gtfs.zip https://eu.ftp.opendatasoft.com/sncf/plandata/Export_OpenData_SNCF_GTFS_NewTripId.zip && unzip -q -o gtfs.zip -d gtfs; then
             node collector/reseau.mjs --gtfs gtfs --state state --out _site/data/reseau || echo "index du réseau non construit"
@@ -109,7 +134,7 @@ jobs:
           echo "{\"commit\":\"${GITHUB_SHA::7}\",\"built\":\"$(date -u +%FT%TZ)\"}" > _site/version.json
 
       - name: Préparer la publication
-        if: steps.collect.outputs.changed == 'true' || github.event_name != 'schedule'
+        if: steps.collect.outputs.changed == 'true' || steps.rattrapage.outputs.changed == 'true' || github.event_name != 'schedule'
         uses: actions/upload-pages-artifact@v3
         with:
           path: _site
