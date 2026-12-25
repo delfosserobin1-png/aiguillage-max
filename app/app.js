@@ -292,6 +292,7 @@ function showTab() {
   $$('.tabs a').forEach(a => { if (a.dataset.tab === id) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   if (id === 'resas') renderResas();
   if (id === 'suivi') renderSuivi();
+  if (id === 'guide') renderSave().catch(e => console.warn('sauvegarde', e));
   window.scrollTo({ top: 0 });
 }
 
@@ -385,6 +386,15 @@ function readQuery() {
   };
 }
 
+// part des départs du réseau ouverts à J (relevés des 14 derniers jours), d'après les courbes du robot
+function networkShareAt(J) {
+  const j = S.hist.stats?.j;
+  if (!j) return null;
+  let o = 0, n = 0;
+  for (const k of Object.keys(j).sort().slice(-14)) { const c = j[k][J]; if (c) { n += c[0]; o += c[1]; } }
+  return n ? o / n : null;
+}
+
 let runId = 0;
 async function analyse() {
   const out = $('#t-out');
@@ -409,12 +419,17 @@ async function analyse() {
     ]);
     await histReady;
     const odFiles = (await Promise.all(Oall.flatMap(a => Dall.map(b => loadOd(a, b))))).filter(Boolean);
-    const odC = E.mergeCounters(odFiles.map(f => f.c));
-    const globalC = S.hist.stats?.c || null;
-    const plan = E.buildPlan(q, { direct, fromO, toD }, { today, resas: S.resas, odC, globalC });
+    // compteurs « récents » (oubli progressif, mémoire ≈ 10 nuits) quand le robot les fournit, sinon tout l'historique
+    const odC = E.mergeCounters(odFiles.map(f => f.r || f.c));
+    const globalC = S.hist.stats?.r || S.hist.stats?.c || null;
+    // ouvertures des 30 derniers jours sur le trajet exact : radar du passé et échéances tirées des données
+    const hist = E.openingHistory(odFiles.filter(f => q.o.includes(f.o) && q.d.includes(f.d)), S.hist.meta?.snaps, today, 30);
+    const fx = E.toMin(q.from), tx = Math.min(1439, E.toMin(q.to));
+    const typical = E.typicalOpening(E.slotOpenings(hist, fx, tx), E.isoWeekday(q.date));
+    const plan = E.buildPlan(q, { direct, fromO, toD }, { today, resas: S.resas, odC, globalC, deadlineInfo: { typical, j29: networkShareAt(29) } });
     if (nuitsReleves() < NUITS_MIN) plan.wait.available = false;
     if (id !== runId) return;
-    T.last = { q, plan, direct, odFiles, odC, globalC, today };
+    T.last = { q, plan, direct, odFiles, odC, globalC, today, hist, typical };
     renderTrajet();
     out.scrollIntoView({ behavior: 'smooth', block: 'start' });
     loadFares(plan).then(n => { if (n && id === runId) renderTrajet(); });
@@ -446,11 +461,12 @@ async function loadMixed(q, id) {
   renderTrajet();
 }
 
+const terPrice = f => (f.min === f.max ? `≈ ${E.euros(f.min)} €` : `≈ ${E.euros(f.min)}–${E.euros(f.max)} €`);
 function mixedHTML() {
   const m = T.last?.mixed;
   if (!m?.length) return '';
   const leg = l => (l.net
-    ? `<li><span class="st no"></span><span><b>${E.fmtMin(l.depMin)}</b> ${esc(l.oName)} → ${esc(l.dName)} <span class="muted">${E.fmtMin(l.arrMin)}, ${E.NET_LABEL[l.cat] || 'train'} ${esc(l.num)}${l.fare ? `, ≈ ${E.euros(l.fare.min)}–${E.euros(l.fare.max)} € avec ta Carte Avantage (estimation ; plein tarif ≈ ${l.fare.plein} €)` : ''}</span></span></li>`
+    ? `<li><span class="st no"></span><span><b>${E.fmtMin(l.depMin)}</b> ${esc(l.oName)} → ${esc(l.dName)} <span class="muted">${E.fmtMin(l.arrMin)}, ${E.NET_LABEL[l.cat] || 'train'} ${esc(l.num)}${l.fare ? `, ${terPrice(l.fare)} (estimation : ${esc(l.fare.label)} ; plein tarif ≈ ${l.fare.plein} €)` : ''}</span></span></li>`
     : `<li><span class="st ${l.ok ? 'ok' : 'no'}"></span><span><b>${l.dep}</b> ${P(l.o)} → ${P(l.d)} <span class="muted">${l.arr}, train ${esc(l.trains.join('/'))}, ${l.ok ? 'MAX à 0 €' : 'MAX complet, payant'}</span></span></li>`);
   const via = c => `<li class="via">Correspondance à ${P(c.at)} : ${E.fmtDur(c.gap)}${c.hot ? ` — <b>c’est chaud</b>${c.city ? ', et il faut peut-être changer de gare' : ''}` : c.city ? ' (change peut-être de gare)' : ''}</li>`;
   const card = o => {
@@ -483,9 +499,9 @@ function boardHTML() {
   if (v.code === 'passe') return b({ verdict: 'Cette date est passée', big: esc(E.frDay(q.date)), cls: 'date', noCheck: true, say: 'Choisis une date à venir.' });
   if (v.code === 'trop-tot') {
     return b({
-      verdict: 'Trop tôt : les places MAX ouvrent à J-30', big: esc(E.frDay(v.openDay)), cls: 'date', noCheck: true,
+      verdict: 'Trop tôt : la vente MAX ouvre à J-30', big: esc(E.frDay(v.openDay)), cls: 'date', noCheck: true,
       facts: [`Voyage le <b>${esc(E.frDayLong(q.date))}</b>`, `dans ${plural(plan.J, 'jour')}`],
-      say: 'Le radar ci-dessous montre comment ton créneau se comporte sur les semaines déjà ouvertes : c’est ta meilleure indication pour le jour de l’ouverture.',
+      say: `${T.last.typical?.J != null && T.last.typical.n >= 2 ? `Ces 30 derniers jours, sur ton créneau, des places à 0 € sont apparues en général à J-${T.last.typical.J}. ` : ''}Les deux radars ci-dessous montrent ton créneau sur les semaines déjà en vente et ce que la SNCF a ouvert ces 30 derniers jours.`,
       actions: ['<button class="btn" data-act="ics">Me le rappeler</button>'],
     });
   }
@@ -599,6 +615,14 @@ function optHTML(o, key, top) {
   // tant que l'historique est court, on dit sur combien de nuits de relevés l'estimation repose
   const nuits = (S.hist.meta?.snaps || []).filter(s => s.counted).length;
   if (sol) flags.push(`<span class="flag${sol.level === 'fragile' ? ' warn' : ''}">${esc(sol.label)}${nuits < 14 ? ` (estimé sur ${plural(nuits, 'nuit')})` : ''}</span>`);
+  // ce train, les mêmes jours ces 30 derniers jours : ouvert combien de fois, et à partir de quand
+  for (const l of o.legs) {
+    const tr = Oq.includes(l.o) && Dq.includes(l.d) ? E.trainTrack(T.last.hist || [], l) : null;
+    if (!tr || tr.n < 2) continue;
+    const jours = tr.sameWd ? `${E.WEEKDAYS_LONG[E.isoWeekday(l.date) - 1]}s` : 'jours';
+    flags.push(`<span class="flag">ce train : ouvert ${tr.open} ${jours} sur ${tr.n}${tr.J != null ? `, en général dès J-${tr.J}` : ''}</span>`);
+    break;
+  }
   if (o.dayShift) flags.push(`<span class="flag">${o.dayShift > 0 ? 'le lendemain' : 'la veille'} (${esc(E.frDay(o.date))})</span>`);
   if (o.dev) flags.push(`<span class="flag">${o.depMin < fromM ? 'plus tôt' : 'plus tard'} que ton créneau de ${E.fmtDur(o.dev)}</span>`);
   if (o.slots > 1) flags.push(`<span class="flag">${o.slots} réservations au compteur</span>`);
@@ -634,7 +658,7 @@ function deadlinesHTML() {
   const next = list.find(d => !d.past);
   return `<div class="card"><h2>Les échéances</h2><ul class="dl">${list.map(d => `<li class="${d.past ? 'past' : ''}${d === next ? ' next' : ''}">
       <div class="when">${esc(E.frShort(d.day))}<small>${esc(E.frDay(d.day).split(' ')[0])}${d.time && d.time !== '00:00' && d.time !== '23:59' ? ` ${d.time}` : ''}</small></div>
-      <div>${esc(d.label)}${d.hypothesis ? ' <span class="tag-h">à tester</span>' : ''}</div></li>`).join('')}</ul>
+      <div>${esc(d.label)}${d.hypothesis ? ' <span class="tag-h">à tester</span>' : ''}${d.estimate ? ' <span class="tag-h">d’après les relevés</span>' : ''}</div></li>`).join('')}</ul>
     <div class="actions"><button class="btn quiet small" data-act="ics">Ajouter les rappels à mon agenda</button></div></div>`;
 }
 
@@ -650,7 +674,7 @@ function waitHTML() {
     return `<div class="card"><h2>${title}</h2><p class="lead">${w.closed} départ${w.closed > 1 ? 's' : ''} fermé${w.closed > 1 ? 's' : ''} dans ton créneau. ${since} Les chances de réouverture s’afficheront après ${NUITS_MIN} nuits de relevés (${plural(nuitsReleves(), 'nuit')} pour l’instant).</p></div>`;
   }
   const rows = w.perDep.slice(0, 6).map(r => `<div class="bar"><span class="lab">${r.dep.dep} ${r.dep.trains.length ? `<small class="muted">${esc(r.dep.trains[0])}</small>` : ''}</span><span class="track"><span class="fill" style="width:${Math.max(2, Math.round(r.p * 100))}%"></span></span><span class="v">${pct(r.p)}</span></div>`).join('');
-  const nMin = Math.min(...w.perDep.map(r => r.nRoute));
+  const nMin = Math.round(Math.min(...w.perDep.map(r => r.nRoute)));
   let advice;
   if (w.any == null) advice = '';
   else if (w.any < 0.2) advice = plan.J > 7 ? 'Peu probable : prends le billet -30 % tant qu’il est remboursable, et garde l’alerte au cas où.' : 'Peu probable : n’attends pas une réouverture, vise une autre option.';
@@ -660,13 +684,15 @@ function waitHTML() {
     <p class="lead">Chance qu’un départ fermé rouvre d’ici le jour du départ, selon l’historique du ${esc(q.from)}–${esc(q.to)} sur ce trajet :</p>
     <div class="bars">${rows}</div>
     ${advice ? `<p class="note"><b>${esc(advice)}</b></p>` : ''}
-    <p class="note">Fiabilité ${E.reliability(nMin)} (${plural(nMin, 'observation')} sur ce trajet, complétées par l’ensemble du réseau). Chaque départ est estimé séparément : la chance « au moins un » est optimiste.</p></div>`;
+    <p class="note">Fiabilité ${E.reliability(nMin)} (${plural(nMin, 'observation')} récentes sur ce trajet, complétées par l’ensemble du réseau). Chaque départ est estimé séparément : la chance « au moins un » est optimiste.</p></div>`;
 }
 
 function renderTrajet() {
   const out = $('#t-out');
   const { plan } = T.last;
   const parts = [boardHTML()];
+  const hol = E.holidayLabel(T.last.q.date);
+  if (hol) parts.push(`<p class="holnote"><span class="pill vac">${esc(hol)}</span></p>`);
   for (const w of plan.warnings) parts.push(banner('warn', esc(w.text)));
   parts.push(stepsHTML(), optionsHTML(), mixedHTML(), waitHTML(), deadlinesHTML());
   parts.push(`<div class="seg" role="tablist"><button type="button" role="tab" data-viz="radar" aria-selected="${(T.viz || 'radar') === 'radar'}">Radar</button><button type="button" role="tab" data-viz="hist" aria-selected="${T.viz === 'hist'}">Historique</button><button type="button" role="tab" data-viz="year" aria-selected="${T.viz === 'year'}">Année</button></div><div id="t-viz" class="tab-page"></div>`);
@@ -683,8 +709,9 @@ function drawViz() {
 }
 
 function onTrajetClick(e) {
-  const t = e.target.closest('[data-act],[data-viz],[data-day],[data-ymetric],[data-yday]');
+  const t = e.target.closest('[data-act],[data-viz],[data-day],[data-pday],[data-ymetric],[data-yday]');
   if (!t || !T.last) return;
+  if (t.dataset.pday) { showPastDay(t.dataset.pday); return; }
   if (t.dataset.viz) { T.viz = t.dataset.viz; drawViz(); return; }
   if (t.dataset.ymetric) { T.yearMetric = t.dataset.ymetric; drawViz(); return; }
   if (t.dataset.yday) { showYearDay(t.dataset.yday); return; }
@@ -707,7 +734,8 @@ function icsForTrip() {
   const mk = (id, day, time, title, desc, alarm = 0) => ev.push({ uid: `${id}-${q.date}-${E.slugify(q.o[0])}-${E.slugify(q.d[0])}@aiguillage`, start: E.parisToUTC(day, time), title, description: desc, alarm });
   for (const d of plan.deadlines.list) {
     if (d.past) continue;
-    if (d.id === 'ouverture') mk('ouverture', d.day, '07:00', `Ouverture MAX : ${route} du ${E.frDay(q.date)}`, 'Les places MAX JEUNE de ce jour ouvrent à J-30. Relance l’app.', 0);
+    if (d.id === 'ouverture') mk('ouverture', d.day, '07:00', `Mise en vente MAX : ${route} du ${E.frDay(q.date)}`, 'Mise en vente MAX JEUNE (J-30). Au relevé de ce matin, la date est encore fermée partout : les places à 0 € arrivent au plus tôt pour le relevé de demain matin. Relance FloRoBot.', 0);
+    if (d.id === 'premieres' && d.J != null) mk('premieres', d.day, '07:00', `Places MAX souvent visibles dès aujourd’hui : ${route} du ${E.frDay(q.date)}`, `Ces 30 derniers jours, sur ton créneau, des places à 0 € sont apparues en général à J-${d.J}. Relance FloRoBot.`, 0);
     if (d.id === 'remboursement') mk('j7', d.day, '18:00', `Dernier jour pour annuler un billet -30 % sans frais (${route})`, 'Après aujourd’hui, l’annulation coûte 19 € sur TGV INOUI.', 0);
     if (d.id === 'confirmation-debut') mk('confirmer', d.day, '09:00', `Confirmer ma résa MAX ${route}`, 'Espace MAX : confirme ton voyage (jusqu’à la veille 17 h).', 0);
     if (d.id === 'confirmation-fin') mk('derniere-limite', d.day, '15:00', `Dernière limite 17 h : confirmer ${route}`, 'Sans confirmation avant 17 h, la réservation est annulée automatiquement.', 0);
@@ -723,7 +751,7 @@ function radarPanel() {
   const { q, direct, today } = T.last;
   const O = new Set([...q.o, ...(q.allowAlt ? q.oAlt : [])]), D = new Set([...q.d, ...(q.allowAlt ? q.dAlt : [])]);
   const deps = direct.filter(x => O.has(x.o) && D.has(x.d) && x.date >= today);
-  if (!deps.length) return `<div class="card empty"><b>Aucun train MAX sur ce trajet</b>Ce trajet n’apparaît pas dans le jeu de données MAX des 30 prochains jours. Essaie les gares voisines ou une correspondance.</div>`;
+  if (!deps.length) return `<div class="card empty"><b>Aucun train MAX sur ce trajet</b>Ce trajet n’apparaît pas dans le jeu de données MAX des 30 prochains jours. Essaie les gares voisines ou une correspondance.</div>${pastRadarHTML()}`;
   const st = E.radarStats(deps, today);
   T.radarDeps = deps;
   const wd = E.isoWeekday(q.date);
@@ -732,6 +760,7 @@ function radarPanel() {
     ${radarSVG(deps, today, q)}
     <p class="note">Touche une ligne pour voir les départs du jour.</p>
     <div id="t-daydetail"></div></div>
+    ${pastRadarHTML()}
     <div class="card"><h2>Ce que dit la fenêtre</h2><ul class="insights">${st.insights.map(i => `<li class="${i.tone}">${esc(i.text)}</li>`).join('')}</ul></div>
     <div class="card"><h2>Jour × créneau</h2><p class="lead small">Départs ouverts sur départs proposés, dans les 30 prochains jours. Plus la case est foncée, plus c’est ouvert.</p>${heatHTML(st, wd, q)}</div>
     ${weekdayHTML(st, wd, q)}`;
@@ -833,12 +862,13 @@ function histPanel() {
     const cur = E.bucketOf(Math.max(0, E.diffDays(q.date, today) - 1));
     const rows = [5, 4, 3, 2, 1, 0].map(b => {
       const r = E.transitionRates(odC, globalC, wd, sl, b);
-      return `<tr class="${b === cur ? 'me' : ''}"><td>${esc(E.BUCKET_LABELS[b])}</td><td>${pct(r.reopen)}</td><td>${pct(r.close)}</td><td>${E.reliability(r.nFine)} <small class="muted">(${r.nFine})</small></td></tr>`;
+      return `<tr class="${b === cur ? 'me' : ''}"><td>${esc(E.BUCKET_LABELS[b])}</td><td>${pct(r.reopen)}</td><td>${pct(r.close)}</td><td>${E.reliability(r.nFine)} <small class="muted">(${Math.round(r.nFine)})</small></td></tr>`;
     }).join('');
     parts.push(`<div class="card"><h2>D’un jour à l’autre</h2>
       <p class="lead small">Pour un départ du ${esc(E.WEEKDAYS_LONG[wd - 1])} ${esc(E.SLOT_LABELS[sl])} sur ce trajet : chance qu’il change d’état entre deux relevés.</p>
       <table class="probs"><thead><tr><th>À l'approche</th><th>Fermé qui rouvre</th><th>Ouvert qui ferme</th><th>Fiabilité</th></tr></thead><tbody>${rows}</tbody></table>
-      <p class="note">Ligne en gras : là où tu en es. Quand les données manquent pour ce créneau précis, le calcul s’appuie sur tout le trajet puis sur le réseau entier.</p></div>`);
+      <p class="note">Ligne en gras : là où tu en es. Les nuits récentes comptent le plus (mémoire d’environ 10 nuits) ; quand les données manquent pour ce créneau précis, le calcul s’appuie sur tout le trajet puis sur le réseau entier. Entre parenthèses : observations récentes.</p></div>`);
+    parts.push(exhaustionHTML(wd, sl, fx, tx));
   }
   const deps = E.departuresOf(odFiles, q.date).filter(x => E.toMin(x.dep) >= fx && E.toMin(x.dep) <= tx);
   if (deps.length) {
@@ -994,6 +1024,234 @@ function networkCurveHTML() {
   return `<div class="card"><h2>Tout le réseau</h2><p class="lead small">Part des départs des 30 prochains jours ouverts à 0 €, relevé après relevé (dernier : ${pct(ys[ys.length - 1])}).</p><div class="curve">${s}</svg></div></div>`;
 }
 
+/* ---------- radar du passé : à partir de quand la SNCF a ouvert des places, ces 30 derniers jours ---------- */
+
+function pastRadarHTML() {
+  const { q, today, hist } = T.last;
+  const title = '<h2>Ce que la SNCF a ouvert <small>30 derniers jours</small></h2>';
+  if (!S.hist.meta) return '';
+  if (!hist?.length) return `<div class="card">${title}<p class="lead small">Pas encore de date passée relevée sur ce trajet : le radar du passé se remplira jour après jour.</p></div>`;
+  const fx = E.toMin(q.from), tx = Math.min(1439, E.toMin(q.to)), wd = E.isoWeekday(q.date);
+  const slot = E.slotOpenings(hist, fx, tx);
+  const jTxt = s => (s.firstJ == null ? 'jamais' : `J-${s.firstJ}${s.censored ? '+' : ''}`);
+  const same = slot.filter(s => E.isoWeekday(s.date) === wd);
+  const all = E.typicalOpening(slot), opened = slot.filter(s => s.firstJ != null).length;
+  // par train du créneau : ouvert combien de fois, dès quand
+  const byTrain = new Map();
+  for (const h of hist) {
+    if (h.depMin < fx || h.depMin > tx) continue;
+    const k = h.dep;
+    if (!byTrain.has(k)) byTrain.set(k, { dep: h.dep, depMin: h.depMin, trains: new Map(), n: 0, open: 0, Js: [] });
+    const t = byTrain.get(k);
+    t.n++; for (const x of h.trains) t.trains.set(x, (t.trains.get(x) || 0) + 1);
+    if (h.firstJ != null) { t.open++; t.Js.push(h.firstJ); }
+  }
+  const trains = [...byTrain.values()].sort((a, b) => a.depMin - b.depMin);
+  const med = Js => { const s = Js.slice().sort((a, b) => a - b); return s[Math.floor((s.length - 1) / 2)]; };
+  const last = E.lastDayReopenings(hist, fx, tx);
+  const lines = [];
+  if (same.length) lines.push(`<p class="small"><b>Les ${esc(E.WEEKDAYS_LONG[wd - 1])}s</b> : ${same.map(s => `<span class="jchip ${s.firstJ == null ? 'never' : E.openingClass(s)}">${esc(E.frShort(s.date))} · ${jTxt(s)}</span>`).join(' ')}</p>`);
+  if (slot.length) lines.push(`<p class="small"><b>Tous les jours</b> : des places à 0 € sont apparues sur ${opened} des ${slot.length} dates${all.J != null ? ` ; la moitié dès J-${all.J}${all.plusTot ? ' ou plus tôt' : ''} ou avant` : ''}.</p>`);
+  if (trains.length) lines.push(`<table class="probs"><thead><tr><th>Départ</th><th>Ouvert</th><th>En général dès</th></tr></thead><tbody>${trains.slice(0, 12).map(t => {
+    const no = [...t.trains.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+    return `<tr><td><b>${t.dep}</b>${no ? ` <small class="muted">${esc(no)}</small>` : ''}</td><td>${t.open} / ${t.n} jours</td><td>${t.Js.length ? `J-${med(t.Js)}` : '—'}</td></tr>`;
+  }).join('')}</tbody></table>`);
+  if (last.closed >= 3) lines.push(`<p class="small">La veille à 17 h, les réservations non confirmées sont annulées : ${last.reopened} départ${last.reopened > 1 ? 's' : ''} fermé${last.reopened > 1 ? 's' : ''} la veille au matin sur ${last.closed} ${last.reopened > 1 ? 'ont' : 'a'} rouvert le matin du départ.</p>`);
+  return `<div class="card radar pastradar">${title}
+    <p class="lead small">Chaque point est un départ passé. Le chiffre : combien de jours avant le départ il est apparu ouvert à 0 € au relevé du matin, pour la première fois.</p>
+    <p class="legend"><span><i class="o-early"></i>dès J-15</span><span><i class="o-mid"></i>J-14 à J-3</span><span><i class="o-late"></i>J-2 à J-0</span><span><i class="no"></i>jamais</span><span><i class="cens"></i>déjà ouvert au 1er relevé</span><span><i class="hol"></i>vacances, férié</span></p>
+    ${pastRadarSVG(hist, today, q)}
+    <p class="note">À droite, pour ton créneau : le premier matin où au moins un départ était ouvert (— : aucun). Touche une ligne pour le détail, train par train. En bleu : les ${esc(E.WEEKDAYS_LONG[wd - 1])}s. « + » : déjà ouvert au premier relevé du robot (il relève depuis le ${esc(E.frDayLong(S.hist.meta.first))}), l’ouverture réelle est au moins aussi tôt.</p>
+    <div id="t-pastdetail"></div></div>
+    <div class="card"><h2>Ton créneau, ces 30 derniers jours <small>${esc(q.from)}–${esc(q.to)}</small></h2>${lines.join('') || '<p class="lead small">Aucun départ dans ce créneau ces 30 derniers jours.</p>'}</div>`;
+}
+
+function pastRadarSVG(hist, today, q) {
+  const W = Math.min(560, Math.max(300, ($('#t-out')?.clientWidth || 360) - 34));
+  const L = 64, R = 44, T0 = 20, rowH = 22, n = 30, x0 = 270, x1 = 1440;
+  const X = m => L + (Math.max(x0, Math.min(x1, m)) - x0) / (x1 - x0) * (W - L - R);
+  const H = T0 + n * rowH + 4;
+  const byDay = new Map();
+  for (const h of hist) { if (!byDay.has(h.date)) byDay.set(h.date, []); byDay.get(h.date).push(h); }
+  const fx = E.toMin(q.from), tx = Math.min(1439, E.toMin(q.to)), wdMe = E.isoWeekday(q.date);
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Premier jour d’ouverture de chaque départ, sur les 30 derniers jours">`;
+  s += `<rect class="band" x="${X(fx)}" y="${T0 - 2}" width="${Math.max(2, X(tx) - X(fx))}" height="${n * rowH + 4}" rx="4"/>`;
+  for (const h of [6, 9, 12, 15, 18, 21]) s += `<line class="gl" x1="${X(h * 60)}" x2="${X(h * 60)}" y1="${T0 - 4}" y2="${T0 + n * rowH}"/><text x="${X(h * 60)}" y="12" font-size="11" text-anchor="middle">${h} h</text>`;
+  s += `<text x="${W - 2}" y="12" font-size="10.5" text-anchor="end">créneau</text>`;
+  const slotBy = new Map(E.slotOpenings(hist, fx, tx).map(a => [a.date, a]));
+  for (let k = 0; k < n; k++) {
+    const date = E.addDays(today, -(k + 1)), wd = E.isoWeekday(date), y = T0 + k * rowH;
+    const so = slotBy.get(date);
+    s += `<g class="${wd >= 6 ? 'we' : ''}"><rect class="rowhit" data-pday="${date}" x="0" y="${y}" width="${W}" height="${rowH}" rx="4"/>`;
+    if (E.isHoliday(date)) s += `<rect class="hol" x="0" y="${y + 4}" width="3" height="${rowH - 8}" rx="1.5"/>`;
+    s += `<text class="day${wd === wdMe ? ' me' : ''}" x="7" y="${y + 15}" font-size="12">${E.WEEKDAYS[wd - 1]} ${E.frShort(date)}</text>`;
+    if (so) s += `<text class="slotj ${so.firstJ == null ? 'never' : E.openingClass(so)}" x="${W - 2}" y="${y + 15}" text-anchor="end">${so.firstJ == null ? '—' : `J-${so.firstJ}${so.censored ? '+' : ''}`}</text>`;
+    const deps = (byDay.get(date) || []).slice().sort((a, b) => a.depMin - b.depMin);
+    deps.forEach((h, i) => {
+      const cx = X(h.depMin), cy = y + rowH / 2;
+      const cls = E.openingClass(h);
+      if (cls === 'never') { s += `<circle class="dot-no" cx="${cx.toFixed(1)}" cy="${cy}" r="3.1"/>`; return; }
+      const prev = deps[i - 1], next = deps[i + 1];
+      const room = (!prev || cx - X(prev.depMin) >= 15) && (!next || X(next.depMin) - cx >= 15);
+      s += `<circle class="dot-${cls}${h.censored ? ' cens' : ''}" cx="${cx.toFixed(1)}" cy="${cy}" r="${room ? 7.2 : 5}"><title>${h.dep} : ${esc(E.runsText(h))}</title></circle>`;
+      if (room) s += `<text class="dotj ${cls}" x="${cx.toFixed(1)}" y="${(cy + 2.7).toFixed(1)}" text-anchor="middle">${h.firstJ}</text>`;
+    });
+    s += '</g>';
+  }
+  return s + '</svg>';
+}
+
+function showPastDay(date) {
+  $$('.pastradar .rowhit').forEach(r => r.classList.toggle('sel', r.dataset.pday === date));
+  const el = $('#t-pastdetail');
+  if (!el) return;
+  const list = (T.last.hist || []).filter(h => h.date === date).sort((a, b) => a.depMin - b.depMin);
+  const hol = E.holidayLabel(date);
+  el.innerHTML = typo(`<div class="daydetail"><h3 class="section-title">${esc(E.frDayLong(date))}${hol ? ` <small class="muted">${esc(hol)}</small>` : ''}</h3>
+    ${list.length ? `<ul class="deplist">${list.map(h => `<li><span class="st ${h.firstJ == null ? 'no' : 'ok'}"></span><span class="t">${h.dep} <small class="muted">${h.arr}</small></span><span class="small">${esc(E.runsText(h))}</span><span class="small muted">${esc(h.trains.join('/'))}</span></li>`).join('')}</ul>` : '<p class="small muted">Aucun départ relevé ce jour-là sur ce trajet.</p>'}</div>`);
+}
+
+/* ---------- épuisement d'un trajet ---------- */
+
+function exhaustionHTML(wd, sl, fx, tx) {
+  const { q, odFiles, odC, globalC, today, hist } = T.last;
+  const snaps = S.hist.meta?.snaps || [];
+  const direct = odFiles.filter(f => q.o.includes(f.o) && q.d.includes(f.d));
+  const [o29, n29] = E.shareOpenAtJ(direct, snaps, 29, fx, tx);
+  const life = b => { const r = E.transitionRates(odC, globalC, wd, sl, b); return r.close > 0 ? 1 / r.close : Infinity; };
+  const days = d => (d === Infinity || d > 60 ? 'plus de 2 mois' : d >= 1.5 ? `${Math.round(d)} jours` : 'moins de 2 jours');
+  const early = life(5), mid = life(2);
+  const J = E.diffDays(q.date, today);
+  const surv = J > 0 && J <= 30 ? E.survivalToDeparture(J, wd, sl, odC, globalC) : null;
+  const idx = early < 4 ? ['rapide', 'urgent'] : early < 12 ? ['moyen', 'a-confirmer'] : ['lent', 'confirmee'];
+  const last = E.lastDayReopenings(hist || [], fx, tx);
+  const net = Object.values(S.hist.stats?.nuits || {}).sort((a, b) => a.day.localeCompare(b.day)).slice(-14);
+  const v1 = net.reduce((a, x) => [a[0] + (x.v1?.[0] || 0), a[1] + (x.v1?.[1] || 0)], [0, 0]);
+  return `<div class="card"><h2>Épuisement <small>${esc(E.WEEKDAYS_LONG[wd - 1])}, ${esc(E.SLOT_LABELS[sl])}</small></h2>
+    <p class="small" style="margin:0 0 8px"><span class="pill ${idx[1]}">épuisement ${idx[0]}</span></p>
+    <dl class="kv">
+      ${n29 ? `<dt>À la mise en vente</dt><dd>${o29} départ${o29 > 1 ? 's' : ''} sur ${n29} ouvert${o29 > 1 ? 's' : ''} au relevé de J-29 (${pct(o29 / n29)})</dd>` : ''}
+      <dt>Une place ouverte tient</dt><dd>${days(early)} loin du départ (J-22 et plus), ${days(mid)} à J-4…J-7</dd>
+      ${surv != null ? `<dt>Ouverte aujourd’hui (J-${J})</dt><dd>${pct(surv)} de chances de l’être encore le matin du départ</dd>` : ''}
+      ${last.closed >= 3 ? `<dt>La veille à 17 h</dt><dd>${last.reopened} sur ${last.closed} départs fermés la veille au matin ont rouvert le jour même (30 derniers jours)</dd>` : ''}
+      ${v1[0] ? `<dt>Sur tout le réseau</dt><dd>${pct(v1[1] / v1[0])} des départs fermés la veille au matin rouvrent le matin du départ (14 dernières nuits)</dd>` : ''}
+    </dl>
+    <p class="note">Durée = 1 / chance de fermeture par nuit, d’après les nuits récentes. Rapide : une place ouverte loin du départ part en moins de 4 jours ; lent : elle tient plus de 12 jours.</p></div>`;
+}
+
+/* ---------- la SNCF ces dernières nuits, et la fiabilité de FloRoBot ---------- */
+
+function nightsHTML() {
+  const list = Object.values(S.hist.stats?.nuits || {}).sort((a, b) => a.day.localeCompare(b.day));
+  if (!list.length) return '';
+  const med = a => { const s = a.slice().sort((x, y) => x - y); return s[Math.floor(s.length / 2)] || 0; };
+  const mClose = med(list.map(x => x.t[1])), mOpen = med(list.map(x => x.t[2] + x.nv[1]));
+  const kind = x => (x.t[1] >= Math.max(5000, 4 * mClose) ? 'purge' : x.t[2] + x.nv[1] >= Math.max(5000, 3 * mOpen) || x.nv[0] >= 1000 ? 'injection' : '');
+  const fmt = n => n.toLocaleString('fr-FR');
+  const events = list.filter(kind).slice(-6).reverse();
+  const rows = list.slice(-10).reverse().map(x => `<tr class="${kind(x)}"><td>${esc(E.frShort(x.day))}${x.g > 1 ? ' <small class="muted">2 nuits</small>' : ''}</td><td>${fmt(x.o)}</td><td>−${fmt(x.t[1])}</td><td>+${fmt(x.t[2])}</td><td>${x.nv[0] ? `+${fmt(x.nv[0])}` : '0'}</td></tr>`).join('');
+  return `<h2>La SNCF, nuit après nuit</h2>
+    <p class="lead small">Ce qui change sur tout le réseau entre deux relevés du matin (départs des 30 jours à venir).</p>
+    ${events.length ? `<ul class="insights">${events.map(x => `<li class="${kind(x) === 'purge' ? 'mauvais' : 'bon'}">${esc(E.frDay(x.day))} : ${kind(x) === 'purge' ? `fermeture massive, ${fmt(x.t[1])} départs fermés d’un coup (${fmt(x.o)} encore ouverts)` : `remise en vente, ${fmt(x.t[2])} départs rouverts${x.nv[0] ? ` et ${fmt(x.nv[0])} trains ajoutés` : ''}`}.</li>`).join('')}</ul>` : ''}
+    <table class="probs nights"><thead><tr><th>Matin</th><th>Ouverts</th><th>Fermés</th><th>Rouverts</th><th>Trains ajoutés</th></tr></thead><tbody>${rows}</tbody></table>
+    <p class="note">Une ligne par relevé : départs ouverts à 0 €, puis ce qui a changé depuis la veille. En rouge : fermeture massive ; en vert : remise en vente massive.</p>`;
+}
+
+function fiabHTML() {
+  const list = Object.values(S.hist.stats?.nuits || {}).filter(x => x.f?.n).sort((a, b) => a.day.localeCompare(b.day));
+  if (list.length < 3) return '';
+  const sum = l => l.reduce((a, x) => ({ n: a.n + x.f.n, b: a.b + x.f.b, b0: a.b0 + x.f.b0 }), { n: 0, b: 0, b0: 0 });
+  const all = sum(list), recent = sum(list.slice(-7));
+  const gain = t => 1 - t.b / t.b0;
+  const word = g => (g >= 0 ? `${Math.round(g * 100)} % de moins` : `${Math.round(-g * 100)} % de plus`);
+  const cal = Array.from({ length: 11 }, () => [0, 0, 0]);
+  for (const x of list) x.f.cal.forEach((c, k) => { cal[k][0] += c[0]; cal[k][1] += c[1]; cal[k][2] += c[2]; });
+  const edges = [0, 1, 2, 5, 10, 20, 35, 50, 70, 85, 95, 100];
+  const p1 = x => (x < 0.1 ? `${(x * 100).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %` : x > 0.9 ? `${(x * 100).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %` : `${Math.round(x * 100)} %`);
+  const rows = cal.map((c, k) => (c[0] >= 300 ? `<tr><td>${edges[k]}–${edges[k + 1]} %</td><td>${p1(c[1] / c[0])}</td><td><b>${p1(c[2] / c[0])}</b></td><td class="muted">${c[0].toLocaleString('fr-FR')}</td></tr>` : '')).join('');
+  return `<h2>Fiabilité de FloRoBot</h2>
+    <p class="lead small">Chaque matin, avant de lire le nouveau relevé, le robot note les chances qu’il donnait la veille à chaque départ (rester ouvert, rouvrir), puis les compare à ce qui s’est passé.</p>
+    <dl class="kv"><dt>Depuis le ${esc(E.frShort(list[0].day))}</dt><dd>${(all.n / 1e6).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} million${all.n >= 2e6 ? 's' : ''} de prévisions sur ${list.length} nuits : ${word(gain(all))} d’erreurs qu’en prenant la moyenne du réseau</dd>
+    <dt>7 dernières nuits</dt><dd>${word(gain(recent))} d’erreurs que la moyenne du réseau</dd></dl>
+    ${rows ? `<table class="probs"><thead><tr><th>Annoncé</th><th>En moyenne</th><th>Constaté</th><th>Départs</th></tr></thead><tbody>${rows}</tbody></table>
+    <p class="note">Lecture : quand FloRoBot annonçait entre 85 et 95 % de chances qu’un départ soit ouvert le lendemain, voici la part réellement ouverte. Plus les deux colonnes sont proches, plus il est fiable.</p>` : ''}`;
+}
+
+/* ---------- sauvegarde : export CSV de l'archive, sans doublon ---------- */
+
+const EXPORT_KEY = 'florobot.export';
+const exportReg = () => { try { return JSON.parse(localStorage.getItem(EXPORT_KEY)) || null; } catch { return null; } };
+const setExportReg = v => { try { if (v) localStorage.setItem(EXPORT_KEY, JSON.stringify(v)); else localStorage.removeItem(EXPORT_KEY); } catch { /* stockage indisponible */ } };
+const SAVE = {};
+async function renderSave() {
+  const el = $('#g-save');
+  if (!el) return;
+  let ix = SAVE.ix;
+  if (!ix) { try { ix = SAVE.ix = await getJSON('data/archive/index.json', { cache: false }); } catch { ix = null; } }
+  const dates = ix ? Object.keys(ix.voyages).sort() : [];
+  const reg = exportReg();
+  const pending = dates.filter(d => !reg || d > reg.jusqua);
+  const batch = pending.slice(0, 10);
+  const mo = n => `${Math.max(1, Math.round(n / 1e6))} Mo`;
+  const size = batch.reduce((s, d) => s + (ix.voyages[d].taille || 0), 0);
+  el.innerHTML = typo(`<h2>Sauvegarde de l’historique</h2>
+    <p>FloRoBot garde tout, pour toujours, sur GitHub : chaque date de voyage passée y est archivée une fois, avec l’état de chaque train à chaque relevé du matin, de J-30 à J-0. L’app et moi relisons cette archive quand il faut : l’export ci-dessous n’est qu’une copie de secours.</p>
+    ${!ix ? '<p class="lead small">L’archive n’est pas encore publiée : elle apparaîtra après le prochain passage du robot.</p>' : `
+    <dl class="kv"><dt>Archive</dt><dd>${plural(dates.length, 'date')} de voyage, du ${esc(E.frShort(dates[0]))} au ${esc(E.frShort(dates[dates.length - 1]))}</dd>
+    <dt>Sur ce téléphone</dt><dd>${reg ? `exporté jusqu’au ${esc(E.frShort(reg.jusqua))} (le ${esc(E.frShort(reg.le.slice(0, 10)))})` : 'rien d’exporté pour l’instant'}</dd>
+    <dt>À exporter</dt><dd>${pending.length ? plural(pending.length, 'date') : 'rien : tu es à jour'}</dd></dl>
+    ${batch.length ? `<div class="actions"><button class="btn" data-save="dl">Télécharger ${batch.length > 1 ? `les ${batch.length} dates` : 'la date'} du ${esc(E.frShort(batch[0]))} au ${esc(E.frShort(batch[batch.length - 1]))} (≈ ${mo(size)})</button></div>` : ''}
+    <p class="note">Un fichier CSV par tranche de 10 dates au plus, jamais deux fois la même date : FloRoBot retient sur ce téléphone jusqu’où tu as exporté. Il s’ouvre dans Excel : une ligne par train et par date, une colonne par matin de J-30 à J-0 (1 = ouvert à 0 €, 0 = complet, - = absent des données, vide = pas de relevé ce matin-là). Rappel tous les 10 jours par notification.</p>
+    <details class="more"><summary>Nouveau téléphone, ou export perdu ?</summary>
+      <div class="field"><label for="g-upto">J’ai déjà exporté jusqu’au</label><input type="date" id="g-upto" value="${reg ? esc(reg.jusqua) : ''}"></div>
+      <div class="actions"><button class="btn quiet small" data-save="set">Enregistrer</button><button class="btn ghost small" data-save="reset">Tout reprendre depuis le début</button>
+      <a class="btn ghost small" href="data/archive/releves.csv" download="florobot-releves.csv">Liste des relevés (CSV)</a></div></details>`}`);
+  if (SAVE.ready) return;
+  SAVE.ready = true;
+  el.addEventListener('click', async e => {
+    const b = e.target.closest('[data-save]');
+    if (!b) return;
+    if (b.dataset.save === 'reset') { setExportReg(null); toast('Le prochain export repart de la première date'); renderSave(); return; }
+    if (b.dataset.save === 'set') { const v = $('#g-upto').value; setExportReg(v ? { jusqua: v, le: new Date().toISOString() } : null); toast(v ? `Noté : exporté jusqu’au ${E.frShort(v)}` : 'Repère effacé'); renderSave(); return; }
+    if (b.dataset.save === 'dl') await exportBatch(b);
+  });
+}
+async function gunzipText(buf) {
+  const u8 = new Uint8Array(buf);
+  if (u8[0] !== 0x1f || u8[1] !== 0x8b) return new TextDecoder().decode(u8); // déjà décompressé par le serveur
+  const stream = new Blob([u8]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return await new Response(stream).text();
+}
+async function exportBatch(btn) {
+  const ix = SAVE.ix, reg = exportReg();
+  const batch = Object.keys(ix.voyages).sort().filter(d => !reg || d > reg.jusqua).slice(0, 10);
+  if (!batch.length) return;
+  btn.disabled = true; btn.textContent = 'Préparation du fichier…';
+  try {
+    const parts = [];
+    for (const [k, d] of batch.entries()) {
+      const r = await fetch(`data/archive/voyages/${d.slice(0, 7)}/${d}.csv.gz`);
+      if (!r.ok) throw new Error(`date ${d} introuvable (HTTP ${r.status})`);
+      const text = await gunzipText(await r.arrayBuffer());
+      parts.push(k ? text.slice(text.indexOf('\n') + 1) : text);
+    }
+    const name = `florobot-voyages-${batch[0]}_au_${batch[batch.length - 1]}.csv`;
+    const file = new File(['\uFEFF', ...parts], name, { type: 'text/csv;charset=utf-8' });
+    const prev = reg;
+    setExportReg({ jusqua: batch[batch.length - 1], le: new Date().toISOString() });
+    if (navigator.canShare?.({ files: [file] }) && /iPhone|iPad|iPod/.test(navigator.userAgent)) {
+      try { await navigator.share({ files: [file], title: name }); } catch (e) { if (e?.name === 'AbortError') { setExportReg(prev); toast('Export annulé'); renderSave(); return; } throw e; }
+    } else {
+      const url = URL.createObjectURL(file);
+      const a = Object.assign(document.createElement('a'), { href: url, download: name });
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    }
+    toast(`${name} prêt`);
+  } catch (e) { toast(`Export impossible : ${e.message}`); console.error(e); }
+  renderSave();
+}
+
 /* ================= onglet Explorer ================= */
 
 const X = {};
@@ -1023,6 +1281,11 @@ function initExplorer() {
   if (saved.o) X.p.set(saved.o, true);
   X.out = new Set(saved.outSlots || [saved.outSlot || 'jour']);
   X.ret = new Set(saved.retSlots || [saved.retSlot || 'aprem']);
+  X.budget = BUDGETS.includes(saved.budget) ? saved.budget : 0;
+  const drawBudget = () => $$('#e-budget [data-budget]').forEach(x => x.setAttribute('aria-pressed', String(+x.dataset.budget === X.budget)));
+  $('#e-budget').innerHTML = BUDGETS.map(b => `<button type="button" class="chip" data-budget="${b}">${b ? `moins de ${b} €` : '0 € (MAX)'}</button>`).join('');
+  $('#e-budget').addEventListener('click', e => { const b = e.target.closest('[data-budget]'); if (b) { X.budget = +b.dataset.budget; drawBudget(); } });
+  drawBudget();
   const shortcuts = { we: 'Ce week-end', we2: 'Le week-end suivant', demain: 'Demain' };
   const pickShortcut = k => {
     if (k === 'demain') { X.a = E.addDays(E.parisDay(), 1); X.b = null; return; }
@@ -1059,6 +1322,53 @@ function initExplorer() {
     location.hash = '#trajet';
     analyse();
   });
+}
+
+const BUDGETS = [0, 10, 20, 30, 50];
+
+/* « Moins de XX € » : MAX à 0 €, TGV INOUI / Intercités au prix Carte Avantage de la grille SNCF, TER direct estimé. */
+async function originFares(o) {
+  const where = `gare_origine like ${E.sqlStr(E.tarifPattern(o))} and classe="2"`;
+  const url = `${E.TARIFS_API.replace(/\/records$/, '/exports/json')}?where=${encodeURIComponent(where)}&select=gare_origine,gare_destination,transporteur,profil_tarifaire,prix_minimum,prix_maximum`;
+  return getJSON(url).catch(() => []);
+}
+async function terOptions(o, outDate, retDate) {
+  if (!S.net) return { out: [], ret: [] };
+  const uics = S.netByName.has(o) ? [S.netByName.get(o)] : S.net.hubs.filter(h => h[0] === o).map(h => h[1]);
+  const gs = (await Promise.all(uics.slice(0, 8).map(u => getJSON(`data/reseau/g/${u}.json`).catch(() => null)))).filter(Boolean);
+  const coord = new Map(S.net.stations.map(st => [st[0], [st[2], st[3]]]));
+  const fare = (a, b, date) => { const ca = coord.get(a), cb = coord.get(b); return ca && cb ? E.netFare(E.haversineKm(ca, cb), { ra: E.regionOf(ca), rb: E.regionOf(cb), date }) : null; };
+  const out = [], ret = [];
+  for (const g of gs) for (const e of g.t) {
+    const cat = E.NET_LABEL[e[1]] || 'TER';
+    if (outDate && E.runsOn(e[3], g.base, outDate)) for (const [h, t] of e[7]) { const [city, hu] = S.net.hubs[h]; if (city !== o) out.push({ city, dep: e[5], arr: t, cat, num: e[2], fare: fare(g.uic, hu, outDate) }); }
+    if (retDate && E.runsOn(e[3], g.base, retDate)) for (const [h, t] of e[6]) { const [city, hu] = S.net.hubs[h]; if (city !== o) ret.push({ city, dep: t, arr: e[4], cat, num: e[2], fare: fare(hu, g.uic, retDate) }); }
+  }
+  return { out, ret };
+}
+async function exploreWithBudget(o, { outR, retR, withReturn, outDates, retDates, wins }) {
+  const out = $('#e-out');
+  const [outDeps, retDeps, fareRows, ter] = await Promise.all([
+    apiRows(E.orEq('origine', [o]), outR),
+    withReturn ? apiRows(E.orEq('destination', [o]), retR) : [],
+    originFares(o),
+    terOptions(o, X.a, X.b),
+  ]);
+  const cache = new Map();
+  const fareOf = city => { if (!cache.has(city)) cache.set(city, E.pickFare(E.fareRowsFor(fareRows, city))); return cache.get(city); };
+  const list = E.exploreBudget(outDeps, retDeps, ter, fareOf, { from: [o], outWins: wins(X.out), retWins: wins(X.ret), withReturn, outDates, retDates, budget: X.budget });
+  const label = `${E.frDay(X.a)}${withReturn ? `, retour ${E.frDay(X.b)}` : ''}`;
+  if (!list.length) { out.innerHTML = `<div class="card empty"><b>Rien à moins de ${X.budget} €</b>Depuis ${P(o)} (${esc(label)}), dans ce créneau. Monte le budget ou élargis le créneau.</div>`; return; }
+  const price = x => (x.kind === 'max' ? '0 €' : x.kind === 'ter' ? `≈ ${E.euros(x.price)} €` : `dès ${E.euros(x.price)} €`);
+  const kindTxt = { max: 'MAX', tgv: 'Carte Avantage', ouigo: 'OUIGO', ter: '' };
+  const chips = l => `<span class="tlist">${l.slice(0, 8).map(x => `<span class="tchip ${x.kind}" title="${esc(`arrivée ${x.arr}, ${x.trains.join('/')}${x.label ? `, ${x.label}` : ''}`)}">${x.dep} · ${price(x)}${kindTxt[x.kind] ? ` <small>${kindTxt[x.kind]}</small>` : ` <small>${esc(x.trains[0].split(' ')[0])}</small>`}</span>`).join('')}${l.length > 8 ? `<span class="small muted">+${l.length - 8}</span>` : ''}</span>`;
+  const both = list.filter(x => x.both).length;
+  const tot = d => (d.bestOut === 0 && (!withReturn || d.bestRet === 0) ? '0 €' : `dès ${E.euros(d.total)} €`);
+  out.innerHTML = typo(`<div class="card"><h2>${plural(list.length, 'destination')} à moins de ${X.budget} € <small>${withReturn ? `dont ${both} avec retour` : 'par trajet'}</small></h2><p class="lead small">Depuis ${P(o)}, ${esc(label)}. Prix par trajet, pour toi avec ta Carte Avantage Jeune.</p>
+    ${list.slice(0, 40).map(d => `<details class="dest${d.both ? '' : ' noret'}"><summary><span class="city">${P(d.city)}</span><span class="meta">${withReturn && d.both ? `aller + retour ${tot(d)}` : `dès ${E.fmtDur(d.minDur)} de trajet`}</span><span class="counts"><b>${d.bestOut === 0 ? '0 €' : `${E.euros(d.bestOut)} €`}</b> aller${withReturn ? `<br><b>${d.bestRet == null ? '—' : d.bestRet === 0 ? '0 €' : `${E.euros(d.bestRet)} €`}</b> retour` : ''}</span></summary>
+      <div class="inner"><h4>Aller</h4>${chips(d.out)}${withReturn ? `<h4>Retour</h4>${d.ret.length ? chips(d.ret) : `<p class="small muted">Aucun retour à moins de ${X.budget} € dans ce créneau.</p>`}` : ''}
+      <div class="actions"><button class="btn quiet small" data-analyse='${esc(JSON.stringify({ o, d: d.city, date: X.a }))}'>Analyser ce trajet</button></div></div></details>`).join('')}
+    <p class="note">0 € : place MAX ouverte au relevé du matin. « dès » : prix le plus bas de la grille SNCF au tarif Carte Avantage (TGV INOUI, Intercités), plafonné à 49, 69 ou 89 € selon la durée ; le prix du jour peut être plus haut, compare sur SNCF Connect. « ≈ » : TER direct, prix estimé avec la réduction Carte Avantage de la région. Seules les gares desservies aussi par des trains MAX sont proposées pour le TER.</p></div>`);
 }
 
 /* Calendrier des 30 jours ouverts à la réservation : 1er appui = aller, 2e = retour. */
@@ -1106,11 +1416,12 @@ async function explore() {
   if (!X.a) { out.innerHTML = banner('warn', 'Touche la date de l’aller dans le calendrier.'); return; }
   const withReturn = !!X.b;
   const outDates = [X.a], retDates = withReturn ? [X.b] : [];
-  store.set('explore', { o, outSlots: [...X.out], retSlots: [...X.ret] });
-  out.innerHTML = loading('Recherche des destinations à 0 €…');
+  store.set('explore', { o, outSlots: [...X.out], retSlots: [...X.ret], budget: X.budget });
+  out.innerHTML = loading(X.budget ? `Recherche des destinations à moins de ${X.budget} €…` : 'Recherche des destinations à 0 €…');
   try {
     const wins = set => [...set].map(k => [SLOTS[k][0], SLOTS[k][1]]);
     const outR = [X.a, X.a], retR = [X.b, X.b];
+    if (X.budget) { await exploreWithBudget(o, { outR, retR, withReturn, outDates, retDates, wins }); return; }
     const [outDeps, retDeps] = await Promise.all([
       apiRows(`${E.orEq('origine', [o])} and od_happy_card="OUI"`, outR),
       withReturn ? apiRows(`${E.orEq('destination', [o])} and od_happy_card="OUI"`, retR) : [],
@@ -1280,6 +1591,9 @@ async function renderSuivi() {
   const last = snaps[snaps.length - 1];
   const hours = snaps.filter(s => s.at).slice(-14).map(s => E.parisMinutes(new Date(s.at)));
   const typical = hours.length ? E.fmtMin(hours.slice().sort((a, b) => a - b)[Math.floor(hours.length / 2)]) : null;
+  const nh = nightsHTML(), fh = fiabHTML();
+  $('#s-nights').hidden = !nh; $('#s-nights').innerHTML = typo(nh);
+  $('#s-fiab').hidden = !fh; $('#s-fiab').innerHTML = typo(fh);
   $('#s-robot').innerHTML = `<h2>Le robot</h2>${meta ? `<dl class="kv">
       <dt>Dernier relevé</dt><dd>${esc(E.frDayLong(last.day))}${last.at ? ` (publié à ${E.fmtMin(E.parisMinutes(new Date(last.at)))})` : ''}</dd>
       <dt>Historique depuis</dt><dd>${esc(E.frDayLong(meta.first))}, ${plural(snaps.length, 'relevé')}</dd>

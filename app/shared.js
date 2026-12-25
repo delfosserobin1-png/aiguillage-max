@@ -111,12 +111,52 @@ export function haversineKm([la1, lo1], [la2, lo2]) {
   const r = Math.PI / 180, x = Math.sin((la2 - la1) * r / 2) ** 2 + Math.cos(la1 * r) * Math.cos(la2 * r) * Math.sin((lo2 - lo1) * r / 2) ** 2;
   return 12742 * Math.asin(Math.sqrt(x));
 }
+/* Régions TER : villes repères (latitude, longitude) ; une gare appartient à la région de la ville repère la plus proche. */
+const REGION_PTS = {
+  ARA: '45.76,4.84 45.19,5.72 45.44,4.39 45.78,3.08 45.9,6.13 45.57,5.92 44.93,4.89 46.21,5.23 46.57,3.33 44.93,2.44 45.04,3.88 44.73,4.6 45.53,4.87 46.13,3.43',
+  BFC: '47.32,5.04 47.24,6.02 47.8,3.57 46.99,3.16 46.31,4.83 47.64,6.86 46.67,5.55 47.62,6.15 46.78,4.85 47.09,5.49 46.9,6.35',
+  BRE: '48.11,-1.68 48.39,-4.49 48,-4.1 47.66,-2.76 48.51,-2.76 47.75,-3.37 48.65,-2.01 48.58,-3.83 48.36,-1.2',
+  CVL: '47.9,1.9 47.39,0.69 47.59,1.33 47.08,2.4 48.45,1.49 46.81,1.69 47.22,2.07 47.79,1.07 48,2.73 47.68,2.63',
+  GES: '48.57,7.75 49.12,6.18 48.69,6.18 49.26,4.03 47.75,7.34 48.3,4.08 48.96,4.36 49.77,4.72 48.17,6.45 48.08,7.36 48.77,5.16 48.11,5.14 49.36,6.17',
+  HDF: '50.63,3.06 49.89,2.3 50.29,2.78 49.43,2.08 49.56,3.62 50.95,1.86 50.73,1.61 50.36,3.52 49.85,3.29 49.42,2.83 51.03,2.37 50.18,3.24',
+  NOR: '49.44,1.1 49.18,-0.37 49.49,0.11 49.63,-1.62 49.02,1.15 48.43,0.09 49.12,-1.09 49.92,1.08 49.15,0.23 48.84,-1.6 48.76,0.64',
+  NAQ: '44.84,-0.58 45.83,1.26 46.58,0.34 46.16,-1.15 43.3,-0.37 43.49,-1.47 45.65,0.16 45.18,0.72 44.2,0.62 46.32,-0.46 43.89,-0.5 46.17,1.87 45.27,1.77 45.16,1.53 45.75,-0.63 44.4,-1.17',
+  OCC: '43.6,1.44 43.61,3.88 43.84,4.36 42.7,2.9 43.18,3 43.34,3.21 43.21,2.35 43.93,2.15 44.35,2.57 43.23,0.08 44.02,1.35 44.45,1.44 44.52,3.5 43.65,0.59 42.96,1.61 44.12,4.08',
+  PDL: '47.22,-1.55 47.47,-0.55 48,0.2 48.07,-0.77 46.67,-1.43 47.27,-2.21 47.26,-0.08 47.06,-0.88 47.85,-0.33',
+  PAC: '43.3,5.37 43.7,7.27 43.12,5.93 43.95,4.81 43.53,5.45 44.56,6.08 44.09,6.24 43.55,7.01 43.68,4.63 44.2,5.95',
+  IDF: '48.86,2.35 48.8,2.13 48.54,2.66 49.05,2.1 48.63,2.44 48.96,2.88 48.99,1.72 48.43,2.16 48.64,1.83 48.56,3.3 48.41,2.7',
+};
+export const REGION_NAMES = { ARA: 'Auvergne-Rhône-Alpes', BFC: 'Bourgogne-Franche-Comté', BRE: 'Bretagne', CVL: 'Centre-Val de Loire', GES: 'Grand Est', HDF: 'Hauts-de-France', NOR: 'Normandie', NAQ: 'Nouvelle-Aquitaine', OCC: 'Occitanie', PDL: 'Pays de la Loire', PAC: 'Provence-Alpes-Côte d’Azur', IDF: 'Île-de-France' };
+const REGION_LIST = Object.entries(REGION_PTS).flatMap(([r, s]) => s.split(' ').map(p => { const [la, lo] = p.split(',').map(Number); return [r, la, lo]; }));
+export function regionOf(coord) {
+  if (!coord) return null;
+  let best = null, bd = Infinity;
+  for (const [r, la, lo] of REGION_LIST) { const d = (la - coord[0]) ** 2 + ((lo - coord[1]) * Math.cos(coord[0] * Math.PI / 180)) ** 2; if (d < bd) { bd = d; best = r; } }
+  return best;
+}
+/* Réduction de la Carte Avantage Jeune sur les TER, par région (SNCF Voyageurs, page « Cartes de réduction », mise à jour
+   du 17 décembre 2026) : [mini, maxi] ; 25/50 % = selon le calendrier voyageurs TER ; 0 = carte non acceptée.
+   En Auvergne-Rhône-Alpes, plus de réduction à partir du 1er janvier 2027. */
+export function terReduction(region, date) {
+  if (region === 'ARA') return date >= '2027-01-01' ? [0, 0] : [0.25, 0.5];
+  return { BFC: [0, 0], BRE: [0.3, 0.3], CVL: [0.25, 0.25], GES: [0.25, 0.25], HDF: [0.25, 0.25], NOR: [0.3, 0.3], NAQ: [0.3, 0.3], OCC: [0.25, 0.5], PDL: [0.3, 0.3], PAC: [0, 0] }[region] || null;
+}
 // prix TER estimé (les tarifs TER ne sont plus publiés) : plein tarif ≈ 2 € + 0,16 €/km de voie, voie ≈ 1,15 × vol d'oiseau ;
-// la Carte Avantage Jeune retire 25 à 50 % selon la région
-export function netFare(km) {
+// réduction Carte Avantage Jeune de la région (trajet entre deux régions : la moins avantageuse des deux ; un bout en
+// Île-de-France compte pour l'autre région) ; sans région connue : 25 à 50 %
+export function netFare(km, { ra = null, rb = null, date = '' } = {}) {
   if (!Number.isFinite(km)) return null;
   const plein = 2 + 0.16 * km * 1.15;
-  return { min: Math.round(plein * 0.5 * 2) / 2, max: Math.round(plein * 0.75 * 2) / 2, plein: Math.round(plein) };
+  const regs = [ra, rb].filter(r => r && r !== 'IDF');
+  const reds = [...new Set(regs)].map(r => terReduction(r, date)).filter(Boolean);
+  let red = [0.25, 0.5], label = 'réduction selon la région (25 à 50 %)';
+  if (reds.length) {
+    red = reds.reduce((a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1])]);
+    const reg = [...new Set(regs)].map(r => REGION_NAMES[r]).join(' / ');
+    label = red[1] === 0 ? `Carte Avantage non acceptée (${reg})` : red[0] === red[1] ? `-${Math.round(red[0] * 100)} % Carte Avantage (${reg})` : `-${Math.round(red[0] * 100)} à -${Math.round(red[1] * 100)} % Carte Avantage (${reg})`;
+  }
+  const r2 = v => Math.round(v * 2) / 2;
+  return { min: r2(plein * (1 - red[1])), max: r2(plein * (1 - red[0])), plein: Math.round(plein), label };
 }
 export function runsOn(mask36, base, date) {
   const i = diffDays(date, base), m = parseInt(mask36, 36);
@@ -135,7 +175,7 @@ export function mixedOptions({ O, D, date, gO, gD, net, rows, from = 0, to = 143
   const intra = n => /intramuros/i.test(n);
   const gapOk = (gap, n) => gap >= (intra(n) ? CHANGE.cityMin : CHANGE.min);
   const hot = (gap, n) => gap < (intra(n) ? CHANGE.cityOk : CHANGE.ok);
-  const netLeg = (x, a, b) => ({ net: true, cat: x.cat, num: x.num, oName: name.get(a) || '', dName: name.get(b) || '', depMin: x.dep, arrMin: x.arr, fare: netFare(km(a, b)) });
+  const netLeg = (x, a, b) => ({ net: true, cat: x.cat, num: x.num, oName: name.get(a) || '', dName: name.get(b) || '', depMin: x.dep, arrMin: x.arr, fare: netFare(km(a, b), { ra: regionOf(coord.get(a)), rb: regionOf(coord.get(b)), date }) });
   const out = [], seen = new Set();
   for (const m of rows) {
     if (m.date !== date) continue;
@@ -269,11 +309,26 @@ export const dateRange = (d1, d2) => d1 === d2 ? `\`date\`=date'${d1}'` : `\`dat
 
 /* ---------- règles MAX et échéances ---------- */
 
-export function deadlinesFor(date, today) {
+/** Échéances d'un voyage. info (facultatif) : { typical: résultat de typicalOpening, j29: part du réseau ouverte à J-29 }. */
+export function deadlinesFor(date, today, info = {}) {
   const J = diffDays(date, today);
   const list = [];
   const openDay = addDays(date, -RULES.openDaysBefore);
-  list.push({ id: 'ouverture', day: openDay, time: null, past: openDay < today, label: 'Ouverture des places MAX (J-30)' });
+  // Au relevé du matin de J-30, la date est fermée partout (0 % sur tous les relevés depuis novembre 2026) :
+  // les places arrivent au plus tôt pour le relevé suivant.
+  const j29 = info.j29 != null ? ` ; le lendemain matin, ${Math.round(info.j29 * 100)} % des départs du réseau sont ouverts` : '';
+  list.push({ id: 'ouverture', day: openDay, time: null, past: openDay < today, label: `Mise en vente MAX (J-30) : encore tout fermé au relevé du matin${j29}` });
+  const t = info.typical;
+  if (t && t.J != null && t.n >= 2) {
+    const day = addDays(date, -t.J);
+    const who = t.sameWd ? `les ${WEEKDAYS_LONG[isoWeekday(date) - 1]}s` : 'ces 30 derniers jours';
+    list.push({ id: 'premieres', day, time: null, past: day < today, estimate: true, J: t.J,
+      label: `Sur ton créneau, des places à 0 € sont apparues en général à J-${t.J}${t.plusTot ? ' ou plus tôt' : ''} (${t.n} date${t.n > 1 ? 's' : ''} sur ${t.m}, ${who})` });
+  } else if (t && t.m >= 3 && t.n === 0) {
+    const who = t.sameWd ? `les ${WEEKDAYS_LONG[isoWeekday(date) - 1]}s des 30 derniers jours` : 'ces 30 derniers jours';
+    list.push({ id: 'premieres', day: openDay, time: null, past: openDay < today, estimate: true, J: null,
+      label: `Sur ton créneau, aucune place à 0 € n’est apparue ${who} (${t.m} dates) : vise une autre option ou guette les annulations de la veille 17 h` });
+  }
   const refund = addDays(date, -RULES.freeRefundDaysBefore);
   list.push({ id: 'remboursement', day: refund, time: '23:59', past: refund < today,
     label: 'Dernier jour pour annuler sans frais un billet -30 % (J-7)' });
@@ -284,6 +339,7 @@ export function deadlinesFor(date, today) {
     label: 'Confirmation avant 17 h, sinon annulation automatique' });
   list.push({ id: 'liberations', day: cEnd, time: RULES.confirmDeadline, past: cEnd < today, hypothesis: true,
     label: 'Places non confirmées libérées à 17 h : à surveiller sur SNCF Connect' });
+  list.sort((a, b) => a.day.localeCompare(b.day) || (a.id === 'ouverture' ? -1 : 0));
   return { J, list };
 }
 
@@ -335,26 +391,53 @@ export function mergeCounters(list) {
  * réseau entier -> ce trajet -> ce trajet et ce créneau -> ce trajet, ce créneau et ce jour de semaine.
  */
 export function transitionRates(odC, globalC, wd, sl, b) {
-  const A = 6;
   const g = sumCells(globalC, (w, s, bb) => bb === b);
-  let pr = (g[2] + 1) / (g[2] + g[3] + 20);
-  let pc = (g[1] + 1) / (g[0] + g[1] + 10);
-  const levels = [
-    sumCells(odC, (w, s, bb) => bb === b),
-    sumCells(odC, (w, s, bb) => s === sl && bb === b),
-    sumCells(odC, (w, s, bb) => w === wd && s === sl && bb === b),
-  ];
-  for (const L of levels) {
-    pr = (L[2] + A * pr) / (L[2] + L[3] + A);
-    pc = (L[1] + A * pc) / (L[0] + L[1] + A);
-  }
-  const fine = levels[2], route = levels[0];
+  const route = sumCells(odC, (w, s, bb) => bb === b);
+  const slot = sumCells(odC, (w, s, bb) => s === sl && bb === b);
+  const fine = sumCells(odC, (w, s, bb) => w === wd && s === sl && bb === b);
+  const { reopen, close } = smoothRates(g, route, slot, fine);
   return {
-    reopen: pr, close: pc,
+    reopen, close,
     nFine: fine[0] + fine[1] + fine[2] + fine[3],
     nRoute: route[0] + route[1] + route[2] + route[3],
     nGlobal: g[0] + g[1] + g[2] + g[3],
   };
+}
+/** Lissage hiérarchique des taux (réseau -> trajet -> créneau -> jour) à partir des quatre sommes de compteurs. */
+export function smoothRates(g, route, slot, fine) {
+  const A = 6;
+  let pr = (g[2] + 1) / (g[2] + g[3] + 20);
+  let pc = (g[1] + 1) / (g[0] + g[1] + 10);
+  for (const L of [route, slot, fine]) {
+    pr = (L[2] + A * pr) / (L[2] + L[3] + A);
+    pc = (L[1] + A * pc) / (L[0] + L[1] + A);
+  }
+  return { reopen: pr, close: pc };
+}
+/* Oubli progressif : chaque nuit, les compteurs « récents » (r) sont multipliés par DECAY avant d'ajouter la nuit.
+   Mémoire effective ≈ 10 nuits : après la fermeture massive du 11/12/2026, les prévisions faites avec ces compteurs se
+   sont trompées 15 % de moins qu'avec tout l'historique (rejeu des 30 premières nuits). Les compteurs bruts (c) restent. */
+export const DECAY = 0.9;
+export function decayCounters(c, factor) {
+  for (const k in c) {
+    const v = c[k];
+    for (let i = 0; i < 4; i++) v[i] = Math.round(v[i] * factor * 1000) / 1000;
+    if (v[0] + v[1] + v[2] + v[3] < 0.01) delete c[k];
+  }
+  return c;
+}
+/** Sommes des compteurs préparées une fois (le robot estime ainsi des centaines de milliers de départs rapidement). */
+export function counterIndex(c) {
+  const byB = Array.from({ length: 6 }, () => [0, 0, 0, 0]), bySB = Array.from({ length: 36 }, () => [0, 0, 0, 0]);
+  for (const k in c || {}) {
+    const [, s, b] = k.split('|').map(Number), v = c[k];
+    for (let i = 0; i < 4; i++) { byB[b][i] += v[i]; bySB[s * 6 + b][i] += v[i]; }
+  }
+  return { c: c || {}, byB, bySB };
+}
+const Z4 = [0, 0, 0, 0];
+export function fastRates(odIx, gIx, wd, sl, b) {
+  return smoothRates(gIx.byB[b], odIx.byB[b], odIx.bySB[sl * 6 + b], odIx.c[`${wd}|${sl}|${b}`] || Z4);
 }
 
 export function hasHistory(odC, globalC) {
@@ -513,7 +596,7 @@ export function buildPlan(q, data, ctx = {}) {
 
   // verdict
   let verdict;
-  const deadlines = deadlinesFor(q.date, today);
+  const deadlines = deadlinesFor(q.date, today, ctx.deadlineInfo || {});
   if (J < 0) verdict = { code: 'passe' };
   else if (J > RULES.openDaysBefore) verdict = { code: 'trop-tot', openDay: addDays(q.date, -RULES.openDaysBefore) };
   else if (freeCapped.length && freeCapped[0].kind === 'direct') verdict = { code: 'reserver', best: freeCapped[0] };
@@ -654,6 +737,54 @@ export function exploreDestinations(outDeps, retDeps, q) {
   return list;
 }
 
+/** Explorer avec un budget : par destination, les options d'aller (et de retour) dont le prix est sous le budget.
+ *  MAX ouvert = 0 € ; TGV INOUI / Intercités complet en MAX = prix Carte Avantage de la grille SNCF (« dès »),
+ *  plafonné par la Carte ; TER direct = estimation par la distance et la réduction régionale.
+ *  ter : { out: [{ city, dep, arr, cat, num, fare }], ret: [...] } ; fareOf(city) -> { min, max, kind } | null. */
+export function exploreBudget(outDeps, retDeps, ter, fareOf, q) {
+  const wins = (w, f, t) => (w?.length ? w : [[f || '00:00', t || '23:59']]).map(([a, b]) => [toMin(a), toMin(b)]);
+  const ow = wins(q.outWins, q.outFrom, q.outTo), rw = wins(q.retWins, q.retFrom, q.retTo);
+  const inAny = (m, ws) => ws.some(([a, b]) => m >= a && m <= b);
+  const from = new Set(q.from), budget = q.budget;
+  const map = new Map();
+  const get = c => { if (!map.has(c)) map.set(c, { city: c, out: [], ret: [] }); return map.get(c); };
+  const maxPrice = (x, city) => {
+    if (x.ok) return { price: 0, kind: 'max' };
+    const f = fareOf(city), cap = capAvantage(x);
+    if (f?.kind === 'avantage') return { price: cap != null ? Math.min(f.min, cap) : f.min, kind: 'tgv', max: cap != null ? Math.min(f.max, cap) : f.max };
+    if (f?.kind === 'ouigo') return { price: f.min, kind: 'ouigo', max: f.max };
+    return cap != null ? { price: null, kind: 'tgv', max: cap } : null;
+  };
+  for (const x of outDeps) {
+    if (!from.has(x.o) || from.has(x.d) || !inAny(x.depMin, ow) || (q.outDates && !q.outDates.includes(x.date))) continue;
+    const p = maxPrice(x, x.d);
+    if (p && p.price != null && p.price <= budget) get(x.d).out.push({ ...p, date: x.date, dep: x.dep, depMin: x.depMin, arr: x.arr, trains: x.trains, dur: x.dur });
+  }
+  for (const t of ter.out || []) if (inAny(t.dep, ow) && t.fare && t.fare.min <= budget) get(t.city).out.push({ price: t.fare.min, max: t.fare.max, kind: 'ter', dep: fmtMin(t.dep), depMin: t.dep, arr: fmtMin(t.arr), trains: [`${t.cat} ${t.num}`], dur: t.arr - t.dep, label: t.fare.label });
+  if (q.withReturn) {
+    for (const x of retDeps) {
+      if (!from.has(x.d) || !map.has(x.o) || !inAny(x.depMin, rw) || (q.retDates && !q.retDates.includes(x.date))) continue;
+      const p = maxPrice(x, x.o);
+      if (p && p.price != null && p.price <= budget) map.get(x.o).ret.push({ ...p, date: x.date, dep: x.dep, depMin: x.depMin, arr: x.arr, trains: x.trains, dur: x.dur });
+    }
+    for (const t of ter.ret || []) if (map.has(t.city) && inAny(t.dep, rw) && t.fare && t.fare.min <= budget) map.get(t.city).ret.push({ price: t.fare.min, max: t.fare.max, kind: 'ter', dep: fmtMin(t.dep), depMin: t.dep, arr: fmtMin(t.arr), trains: [`${t.cat} ${t.num}`], dur: t.arr - t.dep, label: t.fare.label });
+  }
+  const best = l => (l.length ? Math.min(...l.map(o => o.price)) : null);
+  const list = [...map.values()].filter(e => e.out.length).map(e => {
+    e.out.sort((a, b) => a.price - b.price || a.depMin - b.depMin);
+    e.ret.sort((a, b) => a.price - b.price || a.depMin - b.depMin);
+    const bo = best(e.out), br = best(e.ret);
+    return { ...e, bestOut: bo, bestRet: br, total: bo + (br ?? 0), both: !q.withReturn || e.ret.length > 0, minDur: Math.min(...e.out.map(o => o.dur)) };
+  });
+  list.sort((a, b) => (b.both - a.both) || a.total - b.total || a.minDur - b.minDur);
+  return list;
+}
+/** La ligne de la grille de prix qui correspond à une gare (nom des données MAX). */
+export function fareRowsFor(rows, name, field = 'gare_destination') {
+  const pat = tarifPattern(name), star = pat.endsWith('*'), p = star ? pat.slice(0, -1) : pat;
+  return (rows || []).filter(r => { const n = fold(r[field] || ''); return star ? n.startsWith(p) : n === p; });
+}
+
 /* ---------- historique (fichiers du robot) ---------- */
 
 /** Pour une date de voyage : nombre de départs ouverts relevé après relevé, dans un créneau horaire. */
@@ -677,11 +808,173 @@ export function fillCurve(odFiles, snaps, date, fromMin = 0, toMinV = 1439) {
   }).sort((a, b) => b.J - a.J);
 }
 
+/** Départs ouverts au relevé de J (par exemple J-29, la mise en vente) dans un créneau : [ouverts, relevés]. */
+export function shareOpenAtJ(odFiles, snaps, J, fromMin = 0, toMinV = 1439) {
+  const idxOfDay = new Map((snaps || []).map(s => [s.day, s.i]));
+  let o = 0, n = 0;
+  for (const f of odFiles) for (const [date, arr] of Object.entries(f?.x || {})) {
+    const i = idxOfDay.get(addDays(date, -J));
+    if (i == null) continue;
+    for (const e of arr) {
+      const m = toMin(e[2]);
+      if (m < fromMin || m > toMinV) continue;
+      const ch = e[6][i - e[5]];
+      if (ch === '1') { o++; n++; } else if (ch === '0') n++;
+    }
+  }
+  return [o, n];
+}
+
 export function departuresOf(odFiles, date) {
   const out = [];
   for (const f of odFiles) for (const e of (f?.x?.[date] || [])) out.push({ o: f.o, d: f.d, oi: e[0], di: e[1], dep: e[2], arr: e[3], trains: e[4], first: e[5], states: e[6] });
   return out.sort((a, b) => toMin(a.dep) - toMin(b.dep));
 }
+
+/* ---------- ouvertures passées : à partir de quand la SNCF a ouvert des places ---------- */
+
+/** Pour chaque départ des dates de voyage passées (les `days` derniers jours) : premier relevé du matin où il était
+ *  ouvert à 0 € (firstJ), séquences d'ouverture, et s'il était déjà ouvert au premier relevé qui le voit (censored :
+ *  le vrai J d'ouverture est au moins aussi grand). */
+export function openingHistory(odFiles, snaps, today, days = 30) {
+  const dayByIdx = new Map((snaps || []).map(s => [s.i, s.day]));
+  const out = [];
+  for (const f of odFiles) for (const [date, arr] of Object.entries(f?.x || {})) {
+    const back = diffDays(today, date);
+    if (back < 1 || back > days) continue;
+    for (const e of arr) {
+      const st = statesByJ(e, date, dayByIdx);
+      const fo = firstOpen(st);
+      if (fo.seenFrom == null) continue;
+      const runs = [];
+      let cur = null;
+      for (const J of fo.Js) {
+        if (st[J] === '1') { if (cur) cur[1] = J; else runs.push(cur = [J, J]); } else cur = null;
+      }
+      out.push({ date, o: f.o, d: f.d, dep: e[2], depMin: toMin(e[2]), arr: e[3], trains: String(e[4] || '').split('/').filter(Boolean),
+        firstJ: fo.firstJ, censored: fo.censored, seenFrom: fo.seenFrom, nObs: fo.Js.length, runs, st });
+    }
+  }
+  return out.sort((a, b) => b.date.localeCompare(a.date) || a.depMin - b.depMin);
+}
+export function openingClass(h) { return h.firstJ == null ? 'never' : h.firstJ >= 15 ? 'early' : h.firstJ >= 3 ? 'mid' : 'late'; }
+export const OPENING_LABELS = { early: 'dès J-15 ou avant', mid: 'de J-14 à J-3', late: 'J-2 à J-0', never: 'jamais ouvert' };
+/** Texte des séquences d'ouverture : « J-15 à J-9, puis J-2 à J-0 ». */
+export function runsText(h) {
+  if (!h.runs.length) return 'jamais ouvert';
+  const part = ([a, b], k) => { const A = `J-${a}${k === 0 && h.censored ? '+' : ''}`; return a === b ? A : `${A} à J-${b}`; };
+  return 'ouvert ' + h.runs.map(part).join(', puis ');
+}
+/** Par date : premier J où au moins un départ du créneau était ouvert. */
+export function slotOpenings(hist, fromMin, toMinV) {
+  const byDate = new Map();
+  for (const h of hist) {
+    if (h.depMin < fromMin || h.depMin > toMinV) continue;
+    let a = byDate.get(h.date);
+    if (!a) byDate.set(h.date, a = { date: h.date, n: 0, nOpen: 0, firstJ: null, censored: false });
+    a.n++;
+    if (h.firstJ != null) { a.nOpen++; if (a.firstJ == null || h.firstJ > a.firstJ) { a.firstJ = h.firstJ; a.censored = h.censored; } }
+  }
+  return [...byDate.values()].sort((a, b) => b.date.localeCompare(a.date));
+}
+/** J d'ouverture typique (médiane basse, donc prudente) sur un ensemble de dates. */
+export function typicalOpening(dates, wd = null) {
+  const same = wd ? dates.filter(d => isoWeekday(d.date) === wd) : [];
+  const use = same.length >= 3 ? same : dates;
+  const opened = use.filter(d => d.firstJ != null);
+  if (!opened.length) return { n: 0, m: use.length, J: null, sameWd: use === same };
+  const Js = opened.map(d => d.firstJ).sort((a, b) => a - b);
+  const J = Js[Math.floor((Js.length - 1) / 2)];
+  return { n: opened.length, m: use.length, J, sameWd: use === same, plusTot: opened.some(d => d.censored && d.firstJ >= J) };
+}
+/** Historique d'un train (même numéro, sinon même heure) sur les dates passées, même jour de semaine si possible. */
+export function trainTrack(hist, leg) {
+  const wd = isoWeekday(leg.date);
+  const mine = hist.filter(h => h.o === leg.o && h.d === leg.d && (leg.trains?.length ? h.trains.some(t => leg.trains.includes(t)) : h.dep === leg.dep));
+  const same = mine.filter(h => isoWeekday(h.date) === wd);
+  const use = same.length >= 2 ? same : mine;
+  if (!use.length) return null;
+  const opened = use.filter(h => h.firstJ != null);
+  const Js = opened.map(h => h.firstJ).sort((a, b) => a - b);
+  return { n: use.length, open: opened.length, sameWd: use === same, J: Js.length ? Js[Math.floor((Js.length - 1) / 2)] : null };
+}
+/** Départs fermés au relevé de la veille et rouverts au relevé du jour même (annulations de 17 h la veille). */
+export function lastDayReopenings(hist, fromMin = 0, toMinV = 1439) {
+  let closed = 0, reopened = 0;
+  for (const h of hist) {
+    if (h.depMin < fromMin || h.depMin > toMinV) continue;
+    if (h.st[1] === '0' && (h.st[0] === '1' || h.st[0] === '0')) { closed++; if (h.st[0] === '1') reopened++; }
+  }
+  return { closed, reopened };
+}
+/** Chance qu'une place ouverte à J le soit encore au relevé du jour du départ (taux de fermeture nuit après nuit). */
+export function survivalToDeparture(J, wd, sl, odC, globalC) {
+  let p = 1;
+  for (let j = J - 1; j >= 0; j--) p *= 1 - transitionRates(odC, globalC, wd, sl, bucketOf(j)).close;
+  return p;
+}
+
+/* ---------- vacances scolaires et jours fériés ---------- */
+
+/* Vacances scolaires de métropole (arrêtés du 22 octobre 2025 et du 21 juillet 2026) : [nom, premier jour sans classe,
+   jour de reprise, zones]. Zone A : Besançon, Bordeaux, Clermont-Ferrand, Dijon, Grenoble, Limoges, Lyon, Poitiers ;
+   zone B : Aix-Marseille, Amiens, Lille, Nancy-Metz, Nantes, Nice, Normandie, Orléans-Tours, Reims, Rennes, Strasbourg ;
+   zone C : Créteil, Montpellier, Paris, Toulouse, Versailles. */
+export const VACANCES = [
+  ['vacances de la Toussaint', '2026-10-17', '2026-11-02', 'ABC'], ['vacances de Noël', '2026-12-19', '2027-01-04', 'ABC'],
+  ['vacances d’hiver', '2027-02-06', '2027-02-22', 'C'], ['vacances d’hiver', '2027-02-13', '2027-03-01', 'A'], ['vacances d’hiver', '2027-02-20', '2027-03-08', 'B'],
+  ['vacances de printemps', '2027-04-03', '2027-04-19', 'C'], ['vacances de printemps', '2027-04-10', '2027-04-26', 'A'], ['vacances de printemps', '2027-04-17', '2027-05-03', 'B'],
+  ['pont de l’Ascension', '2027-05-06', '2027-05-10', 'ABC'], ['vacances d’été', '2027-07-03', '2027-09-02', 'ABC'],
+  ['vacances de la Toussaint', '2027-10-23', '2027-11-08', 'ABC'], ['vacances de Noël', '2027-12-18', '2028-01-03', 'ABC'],
+  ['vacances d’hiver', '2028-02-05', '2028-02-21', 'B'], ['vacances d’hiver', '2028-02-12', '2028-02-28', 'C'], ['vacances d’hiver', '2028-02-19', '2028-03-06', 'A'],
+  ['vacances de printemps', '2028-04-08', '2028-04-24', 'B'], ['vacances de printemps', '2028-04-15', '2028-05-02', 'C'], ['vacances de printemps', '2028-04-22', '2028-05-09', 'A'],
+  ['pont de l’Ascension', '2028-05-25', '2028-05-29', 'ABC'], ['vacances d’été', '2028-07-04', '2028-09-01', 'ABC'],
+];
+export function easterDay(y) {
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31), day = ((h + l - 7 * m + 114) % 31) + 1;
+  return `${y}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+const FERIES_CACHE = new Map();
+export function feries(y) {
+  if (!FERIES_CACHE.has(y)) {
+    const e = easterDay(y);
+    FERIES_CACHE.set(y, { [`${y}-01-01`]: 'Jour de l’an', [addDays(e, 1)]: 'Lundi de Pâques', [`${y}-05-01`]: 'Fête du Travail', [`${y}-05-08`]: '8 Mai',
+      [addDays(e, 39)]: 'Ascension', [addDays(e, 50)]: 'Lundi de Pentecôte', [`${y}-07-14`]: '14 Juillet', [`${y}-08-15`]: 'Assomption',
+      [`${y}-11-01`]: 'Toussaint', [`${y}-11-11`]: '11 Novembre', [`${y}-12-25`]: 'Noël' });
+  }
+  return FERIES_CACHE.get(y);
+}
+/** Contexte d'une date : vacances (zones), veille de vacances, dernier jour avant la reprise, férié, pont. */
+export function holidayInfo(date) {
+  const y = +date.slice(0, 4), F = feries(y);
+  const res = { ferie: F[date] || null, pont: null, vac: null, depart: null, retour: null };
+  const wd = isoWeekday(date);
+  if (wd === 5 && F[addDays(date, -1)]) res.pont = F[addDays(date, -1)];
+  if (wd === 1 && F[addDays(date, 1)]) res.pont = F[addDays(date, 1)];
+  const zones = (list, nom) => { const z = [...new Set(list.join(''))].sort().join(''); return { nom, zones: z }; };
+  const inV = VACANCES.filter(v => date >= v[1] && date < v[2]);
+  if (inV.length) res.vac = zones(inV.map(v => v[3]), inV[0][0]);
+  const dep = VACANCES.filter(v => addDays(date, 1) === v[1]);
+  if (dep.length) res.depart = zones(dep.map(v => v[3]), dep[0][0]);
+  const ret = VACANCES.filter(v => addDays(date, 1) === v[2]);
+  if (ret.length) res.retour = zones(ret.map(v => v[3]), ret[0][0]);
+  return res;
+}
+const zoneTxt = z => (z === 'ABC' ? 'toutes zones' : z.length === 1 ? `zone ${z}` : `zones ${z.split('').join(' et ')}`);
+const cap = t => t.charAt(0).toUpperCase() + t.slice(1);
+/** Étiquette courte (ou null) : « Vacances de Noël (toutes zones) », « Veille : vacances d’hiver (zone C) »… */
+export function holidayLabel(date) {
+  const h = holidayInfo(date), out = [];
+  if (h.ferie) out.push(`Férié : ${h.ferie}`);
+  if (h.depart) out.push(`Veille : ${h.depart.nom} (${zoneTxt(h.depart.zones)})`);
+  else if (h.retour) out.push(`Dernier jour : ${h.retour.nom} (${zoneTxt(h.retour.zones)})`);
+  else if (h.vac) out.push(`${cap(h.vac.nom)} (${zoneTxt(h.vac.zones)})`);
+  else if (h.pont) out.push(`Pont (${h.pont})`);
+  return out.length ? out.join(' · ') : null;
+}
+export function isHoliday(date) { const h = holidayInfo(date); return !!(h.ferie || h.pont || h.vac || h.depart); }
 
 /* ---------- calendrier .ics ---------- */
 
@@ -787,15 +1080,38 @@ function statesByJ(e, date, dayByIdx) {
   return st;
 }
 
+/* J d'ouverture dans le résumé : un caractère par départ. J0_ = J exact (0 à 30) ; JC_ = « déjà ouvert au premier
+   relevé » (vrai J au moins égal, 0 à 28) ; '-' = jamais ouvert ; '?' = jamais relevé. */
+const J0_ = '0123456789abcdefghijklmnopqrstu', JC_ = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ()*';
+export function encodeFirstJ(firstJ, censored) { return firstJ == null ? '-' : (censored ? JC_[Math.min(28, firstJ)] : J0_[Math.min(30, firstJ)]); }
+export function decodeFirstJ(ch) {
+  if (ch == null || ch === '?') return { known: false, firstJ: null, censored: false };
+  if (ch === '-') return { known: true, firstJ: null, censored: false };
+  const a = J0_.indexOf(ch);
+  if (a >= 0) return { known: true, firstJ: a, censored: false };
+  const b = JC_.indexOf(ch);
+  return b >= 0 ? { known: true, firstJ: b, censored: true } : { known: false, firstJ: null, censored: false };
+}
+/** J d'ouverture d'un départ à partir de ses états par J : premier relevé où il était ouvert. */
+export function firstOpen(st) {
+  const Js = Object.keys(st).map(Number).sort((a, b) => b - a);
+  if (!Js.length) return { firstJ: null, censored: false, seenFrom: null, Js };
+  const o = Js.find(J => st[J] === '1');
+  return { firstJ: o ?? null, censored: o != null && o === Js[0] && Js[0] < 29, seenFrom: Js[0], Js };
+}
+
 /**
  * Résumé compact d'une date de voyage (gardé pour toujours) :
- * [drapeaux connus, "HHMMf…"] avec 5 caractères par départ (heure, puis drapeaux en hexadécimal).
- * « À l'ouverture » = premier relevé complet (J-29, sinon J-28) : à J-30 la date apparaît souvent fermée.
+ * [drapeaux connus, "HHMMf…", "J…"] avec 5 caractères par départ (heure, puis drapeaux en hexadécimal),
+ * puis un caractère par départ pour le J d'ouverture (voir encodeFirstJ).
+ * « À l'ouverture » = premier relevé complet (J-29, sinon J-28) : à J-30 la date apparaît fermée.
  */
 export function summarizeDate(entries, date, dayByIdx) {
-  let known = YF.ever, out = '';
+  let known = YF.ever, out = '', js = '';
   for (const e of entries) {
     const st = statesByJ(e, date, dayByIdx);
+    const fo = firstOpen(st);
+    js += fo.seenFrom == null ? '?' : encodeFirstJ(fo.firstJ, fo.censored);
     const pick = (...Js) => { for (const J of Js) if (J in st) return st[J]; return null; };
     let f = Object.values(st).includes('1') ? YF.ever : 0;
     const o = pick(29, 28), s7 = pick(7, 6, 8), s1 = pick(1, 2);
@@ -804,12 +1120,16 @@ export function summarizeDate(entries, date, dayByIdx) {
     if (s1 != null) { known |= YF.j1; if (s1 === '1') f |= YF.j1; }
     out += String(e[2]).replace(':', '') + f.toString(16);
   }
-  return [known, out];
+  return [known, out, js];
 }
 
 export function decodeSummary(rec) {
-  const [known, s] = rec, deps = [];
-  for (let i = 0; i + 5 <= s.length; i += 5) deps.push({ depMin: (+s.slice(i, i + 2)) * 60 + (+s.slice(i + 2, i + 4)), f: parseInt(s[i + 4], 16) });
+  const [known, s, js] = rec, deps = [];
+  for (let i = 0, k = 0; i + 5 <= s.length; i += 5, k++) {
+    const d = { depMin: (+s.slice(i, i + 2)) * 60 + (+s.slice(i + 2, i + 4)), f: parseInt(s[i + 4], 16) };
+    if (js) Object.assign(d, decodeFirstJ(js[k]));
+    deps.push(d);
+  }
   return { known, deps };
 }
 

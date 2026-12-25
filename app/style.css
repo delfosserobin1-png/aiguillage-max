@@ -395,3 +395,42 @@ dl.gl dd { margin: 2px 0 0; color: var(--ink-2); font-size: 15px; }
 .rsum { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin: 10px 0 0; font-size: 15px; }
 .rsum b { font-weight: 600; }
 .rsum button { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; }
+
+/* ---------- radar du passé : premier jour d'ouverture ---------- */
+:root { --o-early: #0b7a3c; --o-early-ink: #ffffff; --o-mid: #5cc489; --o-mid-ink: #06331a; --o-late: #e39b17; --o-late-ink: #3a2500; --hol: #8a5cd1; }
+@media (prefers-color-scheme: dark) {
+  :root { --o-early: #2bc46a; --o-early-ink: #052611; --o-mid: #1e6b40; --o-mid-ink: #d9f7e5; --o-late: #f0a43a; --o-late-ink: #2b1a00; --hol: #b394ff; }
+}
+.radar .dot-early { fill: var(--o-early); stroke: var(--surface); stroke-width: 1.2; }
+.radar .dot-mid { fill: var(--o-mid); stroke: var(--surface); stroke-width: 1.2; }
+.radar .dot-late { fill: var(--o-late); stroke: var(--surface); stroke-width: 1.2; }
+.radar .cens { stroke: var(--ink-2); stroke-width: 1.4; stroke-dasharray: 2.2 1.6; }
+.radar .dotj { font: 700 8px/1 var(--font); pointer-events: none; }
+.radar .dotj.early { fill: var(--o-early-ink); }
+.radar .dotj.mid { fill: var(--o-mid-ink); }
+.radar .dotj.late { fill: var(--o-late-ink); }
+.radar .hol { fill: var(--hol); }
+.legend i.o-early { background: var(--o-early); }
+.legend i.o-mid { background: var(--o-mid); }
+.legend i.o-late { background: var(--o-late); }
+.legend i.cens { border: 1.5px dashed var(--ink-2); }
+.legend i.hol { border-radius: 2px; width: 4px; background: var(--hol); }
+.jchip { display: inline-block; font-size: 12.5px; font-weight: 600; padding: 2px 7px; border-radius: 6px; margin: 2px 0; white-space: nowrap; }
+.jchip.early { background: var(--o-early); color: var(--o-early-ink); }
+.jchip.mid { background: var(--o-mid); color: var(--o-mid-ink); }
+.jchip.late { background: var(--o-late); color: var(--o-late-ink); }
+.jchip.never { background: var(--surface-2); color: var(--muted); border: 1px solid var(--line); }
+.holnote { margin: -4px 0 12px; }
+.pill.vac { background: color-mix(in srgb, var(--hol) 16%, var(--surface)); color: var(--hol); white-space: normal; }
+.probs.nights td, .probs.nights th { font-size: 13px; padding: 5px 4px; }
+.probs.nights tr.purge td { color: var(--bad); font-weight: 600; }
+.probs.nights tr.injection td { color: var(--open-ink); font-weight: 600; }
+.tchip small { font: 500 11px/1 var(--font); opacity: .8; }
+.tchip.tgv, .tchip.ouigo { background: var(--accent-soft); color: var(--accent); }
+.tchip.ter { background: var(--warn-soft); color: var(--warn); }
+.radar .slotj { font: 700 11px/1 var(--font); }
+.radar .slotj.early { fill: var(--o-early); }
+.radar .slotj.mid { fill: var(--open-ink); }
+.radar .slotj.late { fill: var(--o-late); }
+.radar .slotj.never { fill: var(--muted); }
+.radar text.day.me, .radar .we text.day.me { fill: var(--accent); font-weight: 700; }

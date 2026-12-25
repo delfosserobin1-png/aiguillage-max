@@ -64,8 +64,9 @@
   <!-- ===== Explorer ===== -->
   <section id="tab-explorer" class="tab-page" aria-label="Explorer" hidden>
     <form class="card form" id="f-exp" autocomplete="off" novalidate>
-      <h2>Où partir à 0 € ?</h2>
+      <h2>Où partir ?</h2>
       <div class="field picker" id="p-e"><label for="e-o">Depuis</label><input id="e-o" type="text" placeholder="Ta gare" spellcheck="false"><ul class="sugg" role="listbox" hidden></ul></div>
+      <div class="field"><span class="label">Budget par trajet</span><div class="chips" id="e-budget"></div></div>
       <div class="field"><span class="label">Quand</span><div class="chips" id="e-when"></div>
         <p class="small muted rhint">Touche la date de l’aller, puis celle du retour.</p>
         <div class="rcal" id="e-cal" role="group" aria-label="Dates de l’aller et du retour"></div>
@@ -108,12 +109,15 @@
   <!-- ===== Suivi ===== -->
   <section id="tab-suivi" class="tab-page" aria-label="Suivi" hidden>
     <div class="card" id="s-robot"></div>
+    <div class="card" id="s-nights" hidden></div>
+    <div class="card" id="s-fiab" hidden></div>
     <div class="card" id="s-alerts"></div>
     <div class="card" id="s-builder"></div>
     <div class="card" id="s-about"></div>
   </section>
   <!-- ===== Guide ===== -->
   <section id="tab-guide" class="tab-page" aria-label="Guide" hidden>
+    <div class="card guide" id="g-save"></div>
     <div class="card guide">
       <h2>FloRoBot en bref</h2>
       <p>Chaque matin, la SNCF publie quels trains ont des places MAX ouvertes pour les 30 jours à venir. FloRoBot lit ces données, garde leur historique et te dit quoi réserver, et quand.</p>
@@ -124,9 +128,9 @@
       <h2>Les onglets</h2>
       <dl class="gl">
         <dt>Trajet</dt><dd>Le verdict pour un voyage précis, ton plan d’action et les graphiques.</dd>
-        <dt>Explorer</dt><dd>Toutes les destinations à 0 € depuis ta gare, retour compris.</dd>
+        <dt>Explorer</dt><dd>Toutes les destinations à 0 € depuis ta gare, retour compris, ou à moins de 10, 20, 30 ou 50 € avec ta Carte Avantage (TGV et TER).</dd>
         <dt>Mes résas</dt><dd>Ton compteur de 6 réservations et tes rappels de confirmation.</dd>
-        <dt>Suivi</dt><dd>L’état du robot et tes alertes.</dd>
+        <dt>Suivi</dt><dd>L’état du robot, ce que la SNCF a changé chaque nuit, la fiabilité des prévisions et tes alertes.</dd>
       </dl>
     </div>
     <div class="card guide">
@@ -152,14 +156,15 @@
       <h2>Les graphiques</h2>
       <dl class="gl">
         <dt>Radar 30 jours</dt><dd>Un point par départ : plein = ouvert à 0 €, vide = fermé. La bande bleue est ton créneau.</dd>
-        <dt>Historique</dt><dd>Comment ton créneau se remplit relevé après relevé, et la chance qu’un départ rouvre ou se ferme d’un jour à l’autre.</dd>
+        <dt>Radar du passé</dt><dd>Les 30 derniers jours : pour chaque départ, combien de jours avant il est apparu ouvert (vert foncé dès J-15, vert clair de J-14 à J-3, orange à J-2 et après). À droite, la même chose pour ton créneau.</dd>
+        <dt>Historique</dt><dd>Comment ton créneau se remplit relevé après relevé, la chance qu’un départ rouvre ou se ferme d’un jour à l’autre, et la vitesse d’épuisement du trajet.</dd>
         <dt>Année</dt><dd>Un calendrier qui se remplit chaque matin : les périodes ouvertes ou fermées pour ton créneau, par mois et par jour de semaine.</dd>
       </dl>
     </div>
     <div class="card guide">
       <h2>Les règles MAX JEUNE</h2>
       <ul class="insights">
-        <li>Les places ouvrent à J-30.</li>
+        <li>La vente ouvre à J-30. Au relevé du matin ce jour-là, la date est encore fermée partout : les places à 0 € arrivent ensuite.</li>
         <li>6 réservations à 0 € maximum en même temps, et une seule par jour au départ d’une même ville.</li>
         <li>Confirmation obligatoire entre J-2 et la veille 17 h, sinon la réservation est annulée.</li>
         <li>Billet -30 % : remboursable sans frais jusqu’à J-7 inclus, puis 19 € sur TGV INOUI.</li>
@@ -170,9 +175,9 @@
       <ul class="insights">
         <li>Une photo par jour, publiée vers 6 h 30 : une place vue ici peut être partie, et une place libérée dans la journée n’apparaît que le lendemain. SNCF Connect a toujours de l’avance et fait foi.</li>
         <li>Ouvert ou fermé seulement : ni nombre de places, ni ventes à l’heure, ni liste d’attente. La vitesse à laquelle les places partent se mesure en nuits, pas en heures.</li>
-        <li>Les statistiques se consolident chaque nuit, sans rien oublier. La solidité indique sur combien de nuits elle repose : fiable après 2 à 4 semaines ; les vacances demandent une année d’historique.</li>
+        <li>Les statistiques se consolident chaque nuit ; les nuits récentes comptent le plus (mémoire d’environ 10 nuits), pour suivre les changements de la SNCF. Rien n’est jeté : l’archive complète reste sur GitHub. Les vacances demandent une année d’historique.</li>
         <li>La chance qu’une place s’ouvre est optimiste : chaque départ est compté comme s’il rouvrait indépendamment des autres.</li>
-        <li>Prix : seulement les plafonds Carte Avantage des TGV INOUI et Intercités. Ni prix réels ni OUIGO : compare sur SNCF Connect.</li>
+        <li>Prix : grille officielle SNCF au tarif Carte Avantage (TGV INOUI, Intercités) et estimation pour les TER selon la région. Ce ne sont pas les prix du jour : compare sur SNCF Connect.</li>
         <li>Seules les gares desservies par un train MAX existent. Blois-Chambord, desservie en TER, n’y est pas : passe par Vendôme, Saint-Pierre-des-Corps ou Les Aubrais.</li>
         <li>Pas de réservation automatique ni de connexion à ton compte SNCF : les conditions de SNCF Connect interdisent les robots, et un usage abusif peut faire résilier l’abonnement. Tes réservations s’ajoutent avec « J’ai réservé ».</li>
       </ul>
@@ -180,7 +185,7 @@
     <div class="card guide">
       <h2>Astuces</h2>
       <ul class="insights">
-        <li>Le jour de l’ouverture (J-30), regarde SNCF Connect plusieurs fois : les places arrivent souvent dans la journée.</li>
+        <li>Le jour de la mise en vente (J-30), regarde SNCF Connect plusieurs fois : au relevé du matin tout est encore fermé. Le radar du passé te dit à partir de quand ton créneau s’ouvre en général.</li>
         <li>La veille à 17 h, les réservations non confirmées sont annulées : des places peuvent revenir.</li>
         <li>La SNCF réinjecte des places jusqu’au départ, et les places MAX rendues retournent au quota : revérifie à J-3 et J-2.</li>
         <li>Ton créneau est toujours fermé ? Le radar et l’onglet Année montrent les jours et horaires plus faciles.</li>
