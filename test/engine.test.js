@@ -276,3 +276,116 @@ test('jauge du jour et solidité', () => {
   assert.equal(s.level, 'fragile');
   assert.equal(s.label, 'part souvent dans la journée');
 });
+
+/* ---------- archive, nuits, fiabilité, vacances, prix TER, ouvertures passées ---------- */
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile as rf } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import nodePath from 'node:path';
+import { gunzipSync } from 'node:zlib';
+import { readFileSync } from 'node:fs';
+import * as A from '../collector/archive.mjs';
+import { generate } from './fixture.mjs';
+
+test('lissage : le calcul rapide du robot donne les mêmes taux que l’app', () => {
+  const c = { '5|4|2': [30, 10, 4, 50], '5|4|3': [5, 1, 0, 9], '1|0|2': [2, 2, 2, 2] }, g = { '5|4|2': [300, 100, 40, 500], '3|1|2': [7, 1, 3, 90] };
+  for (const [wd, sl, b] of [[5, 4, 2], [1, 0, 2], [6, 3, 5]]) {
+    const r = E.transitionRates(c, g, wd, sl, b), f = E.fastRates(E.counterIndex(c), E.counterIndex(g), wd, sl, b);
+    assert.ok(Math.abs(r.close - f.close) < 1e-12 && Math.abs(r.reopen - f.reopen) < 1e-12);
+  }
+  const d = E.decayCounters({ a: [10, 0, 0, 0], b: [0.004, 0, 0, 0] }, 0.9);
+  assert.deepEqual(d, { a: [9, 0, 0, 0] });
+});
+
+test('prix TER : réduction Carte Avantage de la région, la moins avantageuse entre deux régions', () => {
+  assert.equal(E.regionOf([48.11, -1.68]), 'BRE');
+  assert.equal(E.regionOf([43.3, 5.37]), 'PAC');
+  assert.equal(E.regionOf([45.76, 4.84]), 'ARA');
+  assert.equal(E.regionOf([48.86, 2.35]), 'IDF');
+  assert.equal(E.regionOf([50.63, 3.06]), 'HDF');
+  const bre = E.netFare(100, { ra: 'BRE', rb: 'BRE', date: '2026-12-30' });
+  assert.equal(bre.min, bre.max);
+  assert.match(bre.label, /-30 %/);
+  assert.match(E.netFare(100, { ra: 'PAC', rb: 'PAC' }).label, /non acceptée/);
+  const pac = E.netFare(100, { ra: 'PAC', rb: 'PAC' });
+  assert.ok(pac.min === pac.max && Math.abs(pac.min - pac.plein) <= 0.5);
+  assert.match(E.netFare(100, { ra: 'ARA', rb: 'ARA', date: '2026-12-31' }).label, /-25 à -50 %/);
+  assert.match(E.netFare(100, { ra: 'ARA', rb: 'ARA', date: '2027-01-01' }).label, /non acceptée/);
+  assert.match(E.netFare(100, { ra: 'IDF', rb: 'CVL' }).label, /-25 %.*Centre/);
+  assert.match(E.netFare(100, { ra: 'BRE', rb: 'PDL' }).label, /-30 %/);
+  assert.match(E.netFare(100).label, /25 à 50 %/);
+});
+
+test('vacances scolaires et jours fériés', () => {
+  assert.equal(E.easterDay(2027), '2027-03-28');
+  assert.equal(E.easterDay(2028), '2028-04-16');
+  assert.equal(E.holidayLabel('2026-12-18'), 'Veille : vacances de Noël (toutes zones)');
+  assert.equal(E.holidayLabel('2027-02-05'), 'Veille : vacances d’hiver (zone C)');
+  assert.equal(E.holidayLabel('2027-02-15'), 'Vacances d’hiver (zones A et C)');
+  assert.equal(E.holidayLabel('2027-05-06'), 'Férié : Ascension · Pont de l’Ascension (toutes zones)');
+  assert.equal(E.holidayLabel('2027-01-04'), null);
+  assert.equal(E.holidayLabel('2027-11-12'), 'Pont (11 Novembre)');
+  assert.ok(E.isHoliday('2026-12-25') && !E.isHoliday('2027-01-05'));
+});
+
+test('ouvertures passées : premier J ouvert, ouverture déjà acquise au premier relevé, créneau typique', () => {
+  const snaps = Array.from({ length: 12 }, (_, i) => ({ i, day: E.addDays('2026-12-01', i) }));
+  // date 2026-12-10 : relevés du 01/12 (J-9) au 10/12 (J-0)
+  const f = { o: 'A', d: 'B', x: { '2026-12-10': [
+    ['A', 'B', '18:00', '19:00', '1', 0, '0000110011'], // ouvert à J-5, J-4, puis J-1, J-0
+    ['A', 'B', '19:00', '20:00', '2', 0, '1100000000'], // déjà ouvert au premier relevé (J-9)
+    ['A', 'B', '20:00', '21:00', '3', 0, '0000000000'], // jamais
+  ] } };
+  const h = E.openingHistory([f], snaps, '2026-12-12', 30);
+  assert.equal(h.length, 3);
+  const [a, b, c] = h;
+  assert.equal(a.firstJ, 5); assert.equal(a.censored, false); assert.deepEqual(a.runs, [[5, 4], [1, 0]]);
+  assert.equal(E.runsText(a), 'ouvert J-5 à J-4, puis J-1 à J-0');
+  assert.equal(b.firstJ, 9); assert.equal(b.censored, true); assert.equal(E.runsText(b), 'ouvert J-9+ à J-8');
+  assert.equal(c.firstJ, null); assert.equal(E.openingClass(c), 'never');
+  assert.deepEqual(E.lastDayReopenings(h), { closed: 2, reopened: 0 });
+  const slot = E.slotOpenings(h, E.toMin('17:00'), E.toMin('20:30'));
+  assert.equal(slot[0].firstJ, 9); assert.equal(slot[0].censored, true);
+  const t = E.typicalOpening([{ date: '2026-12-10', firstJ: 9 }, { date: '2026-12-03', firstJ: 4 }, { date: '2026-11-26', firstJ: null }, { date: '2026-11-19', firstJ: 12 }]);
+  assert.equal(t.J, 9); assert.equal(t.n, 3); assert.equal(t.m, 4);
+  const dl = E.deadlinesFor('2027-01-15', '2026-12-25', { typical: { J: 12, n: 3, m: 4, sameWd: true }, j29: 0.1 });
+  assert.match(dl.list.find(x => x.id === 'ouverture').label, /Mise en vente MAX \(J-30\).*10 %/);
+  const p = dl.list.find(x => x.id === 'premieres');
+  assert.equal(p.day, '2027-01-03'); assert.ok(p.estimate); assert.match(p.label, /J-12 \(3 dates sur 4, les vendredis\)/);
+  // le résumé gardé pour toujours conserve le J d'ouverture
+  const dayByIdx = new Map(snaps.map(s => [s.i, s.day]));
+  const sum = E.decodeSummary(E.summarizeDate(f.x['2026-12-10'], '2026-12-10', dayByIdx));
+  assert.deepEqual(sum.deps.map(d => [d.firstJ, d.censored]), [[5, false], [9, true], [null, false]]);
+  assert.equal(E.decodeSummary([1, '18001']).deps[0].firstJ, undefined);
+});
+
+test('archive : CSV d’une date (J-30 à J-0) et rejeu des nuits identique au robot', async () => {
+  const dir = await mkdtemp(nodePath.join(tmpdir(), 'florobot-'));
+  const snaps = await generate({ out: nodePath.join(dir, 'fx'), days: 9 });
+  const ROOT = nodePath.resolve(nodePath.dirname(new URL(import.meta.url).pathname), '..');
+  for (const s of snaps) execFileSync('node', [nodePath.join(ROOT, 'collector/collect.mjs'), '--state', nodePath.join(dir, 'state')], { env: { ...process.env, TGVMAX_FIXTURE: s.dir, MIN_ROWS: '1000', NTFY_DRYRUN: '1', KEEP_PAST_DAYS: '60' }, stdio: 'ignore' });
+  const pub = nodePath.join(dir, 'state/public');
+  const meta = JSON.parse(await rf(nodePath.join(pub, 'meta.json'), 'utf8')), stats = JSON.parse(await rf(nodePath.join(pub, 'stats.json'), 'utf8'));
+  const files = await A.loadOdFiles(pub);
+  const { nuits, c, r, fileR } = A.replayNights([...files.entries()], meta.snaps);
+  assert.deepEqual(c, stats.c);
+  for (const k in stats.r) for (let i = 0; i < 4; i++) assert.ok(Math.abs(stats.r[k][i] - r[k][i]) < 0.01, `r ${k}`);
+  for (const [k, f] of files) for (const kk in f.r) assert.ok(Math.abs(f.r[kk][0] - fileR.get(k)[kk][0]) < 0.01);
+  assert.deepEqual(Object.keys(nuits).sort(), Object.keys(stats.nuits).sort());
+  for (const d in nuits) {
+    const a = nuits[d], b = stats.nuits[d];
+    for (const key of ['n', 'o', 't', 'b10', 'b01', 'nv', 'ds', 'j30', 'v1']) assert.deepEqual(a[key], b[key], `${d} ${key}`);
+    assert.equal(a.f.n, b.f.n); assert.ok(Math.abs(a.f.b - b.f.b) < 0.05);
+  }
+  // archive : une date passée, lisible, triée, 31 colonnes d'états
+  const ix = JSON.parse(await rf(nodePath.join(dir, 'state/archive/index.json'), 'utf8'));
+  const dates = Object.keys(ix.voyages).sort();
+  assert.ok(dates.length >= 7 && dates[dates.length - 1] < meta.snaps[meta.snaps.length - 1].day);
+  const csv = gunzipSync(readFileSync(nodePath.join(dir, 'state/archive', A.archivePath(dates[dates.length - 1])))).toString('utf8').trim().split('\n');
+  assert.deepEqual(csv[0].split(';'), A.COLS);
+  const row = csv[1].split(';');
+  assert.equal(row.length, A.COLS.length);
+  assert.equal(row[0], dates[dates.length - 1]);
+  assert.ok(row.slice(9, 40).every(v => ['', '0', '1', '-'].includes(v)));
+  assert.equal(csv.length - 1, ix.voyages[dates[dates.length - 1]].lignes);
+});

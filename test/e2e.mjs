@@ -29,6 +29,7 @@ const site = path.join(OUT, 'site');
 await cp(path.join(ROOT, 'app'), site, { recursive: true });
 await cp(path.join(OUT, 'config.json'), path.join(site, 'config.json'));
 await cp(path.join(OUT, 'state/public'), path.join(site, 'data'), { recursive: true });
+await cp(path.join(OUT, 'state/archive'), path.join(site, 'data/archive'), { recursive: true });
 console.log(`site prêt (${snaps.length} relevés)`);
 
 const rows = JSON.parse(await readFile(path.join(fx, 'current.json'), 'utf8'));
@@ -38,6 +39,8 @@ const server = spawn('python3', ['-m', 'http.server', String(PORT), '--bind', '1
 await new Promise(r => setTimeout(r, 800));
 
 const errors = [];
+// fichiers facultatifs absents du site de test (le robot les ajoute en ligne) et données SNCF non simulées
+const OPTIONAL = /\/(pause|version)\.json|\/data\/reseau\/|tarifs-tgv-inoui-ouigo|fonts\./;
 const browser = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
 async function newPage(scheme = 'light') {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, colorScheme: scheme, locale: 'fr-FR', timezoneId: 'Europe/Paris', serviceWorkers: 'block' });
@@ -48,7 +51,8 @@ async function newPage(scheme = 'light') {
   await ctx.route(/fonts\.(googleapis|gstatic)\.com/, r => r.abort());
   await ctx.addInitScript(() => { try { if (!localStorage.getItem('aiguillage.profil')) localStorage.setItem('aiguillage.profil', 'rob'); } catch {} });
   const page = await ctx.newPage();
-  page.on('console', m => { if (m.type() === 'error') errors.push(`[console] ${m.text()}`); });
+  page.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(`[console] ${m.text()}`); });
+  page.on('response', r => { if (r.status() >= 400 && !OPTIONAL.test(r.url())) errors.push(`[${r.status()}] ${r.url()}`); });
   page.on('pageerror', e => errors.push(`[pageerror] ${e.message}`));
   return page;
 }
@@ -86,8 +90,10 @@ const results = {};
 let page = await newPage();
 results.trajet = await runTrajet(page, { o: 'paris', d: 'lyon', date: friday, slot: 'soir' });
 await shot(page, '01-trajet.png');
+results.vacances = await page.locator('.holnote').textContent().catch(() => null);
 await page.click('[data-viz="hist"]');
 await page.waitForTimeout(200);
+results.epuisement = await page.locator('#t-viz .card').filter({ hasText: 'Épuisement' }).locator('dl').textContent().then(t => t.replace(/\s+/g, ' ').trim()).catch(() => null);
 await shot(page, '02-historique.png');
 await page.click('[data-viz="year"]');
 await page.waitForSelector('.cal .d', { timeout: 5000 });
@@ -98,6 +104,12 @@ await shot(page, '02b-annee.png');
 results.annee = await page.locator('#t-viz .card h2').first().textContent();
 results.anneeJours = await page.locator('.cal button.d').count();
 await page.click('[data-viz="radar"]');
+await page.waitForSelector('.pastradar svg');
+results.passe = await page.locator('.pastradar circle').count();
+await page.locator('.pastradar .rowhit').nth(1).dispatchEvent('click');
+await page.waitForSelector('#t-pastdetail .deplist li');
+await page.locator('.pastradar').screenshot({ path: path.join(OUT, 'shots', '03b-passe.png') });
+results.echeances = await page.locator('.dl li').allTextContents().then(l => l.map(t => t.replace(/\s+/g, ' ').trim()).slice(0, 3));
 await page.locator('.radar .rowhit').nth(3).dispatchEvent('click');
 await page.waitForTimeout(200);
 await page.locator('#t-daydetail').screenshot({ path: path.join(OUT, 'shots', '03-jour.png') });
@@ -121,6 +133,12 @@ const firstDest = page.locator('#e-out details.dest').first();
 if (await firstDest.count()) await firstDest.locator('summary').click();
 await shot(page, '07-explorer.png');
 results.explorer = await page.locator('#e-out h2').first().textContent();
+await page.click('#e-budget [data-budget="20"]');
+await page.click('#f-exp button[type=submit]');
+await page.waitForSelector('#e-out .card h2', { timeout: 15000 });
+await page.waitForFunction(() => /moins de 20/.test(document.querySelector('#e-out h2')?.textContent || '') || /Rien/.test(document.querySelector('#e-out')?.textContent || ''));
+results.budget = await page.locator('#e-out h2, #e-out .empty b').first().textContent();
+await shot(page, '07b-budget.png');
 
 await page.goto(`http://127.0.0.1:${PORT}/#resas`);
 await page.waitForSelector('#r-counter .num');
@@ -134,11 +152,19 @@ await pick(page, '#p-ad', 'paris');
 await page.click('#f-alert button[type=submit]');
 await page.waitForSelector('#a-out pre');
 await shot(page, '09-suivi.png');
+results.nuits = await page.locator('#s-nights tbody tr').count();
+results.fiab = await page.locator('#s-fiab dd').first().textContent().catch(() => null);
 
 await page.goto(`http://127.0.0.1:${PORT}/#guide`);
 await page.waitForSelector('#tab-guide:not([hidden]) .guide');
+await page.waitForSelector('#g-save [data-save="dl"]');
 await shot(page, '11-guide.png');
 results.guide = await page.locator('#tab-guide .guide h2').count();
+const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#g-save [data-save="dl"]')]);
+const csv = await readFile(await dl.path(), 'utf8');
+results.export = { nom: dl.suggestedFilename(), lignes: csv.split('\n').length - 2, bom: csv.charCodeAt(0) === 0xfeff, entete: csv.slice(1, 40) };
+await page.waitForSelector('#g-save dd');
+results.exportApres = await page.locator('#g-save dd').nth(1).textContent();
 
 const dark = await newPage('dark');
 await runTrajet(dark, { o: 'paris', d: 'lyon', date: friday, slot: 'soir' });
